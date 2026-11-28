@@ -26,6 +26,11 @@ internal class SpatialDecoder(val model: TypingModel) {
     @Volatile var personal: PersonalWords? = null
     @Volatile var learning: Learning? = null
     @Volatile var brands: Brands? = null
+        set(value) {
+            if (value === field) return
+            field = value; brandWords = value?.let { PersonalWords(model, it.words, emptyMap()) }
+        }
+    @Volatile private var brandWords: PersonalWords? = null
     private fun lm(previous: Int, word: Int): Double {
         val base = model.languageCost(previous, word)
         val history = learning?.takeIf { it.enabled }?.history ?: return base
@@ -251,6 +256,13 @@ internal class SpatialDecoder(val model: TypingModel) {
             readings.add(Reading(model.text(w), spatial + lmWeight * lm(previous, w), model.frequencyCost(w)))
         if (personal != null) for ((w, spatial) in search(taps, 0, taps.size, 1, swears, previous, personal).sortedWith(spatialOrder).take(3))
             if (w != yours) readings.add(Reading(personal.text(w), spatial + lmWeight * USER_WORD_COST, (USER_WORD_COST * 8).toInt()))
+        brandWords?.takeIf { it.size > 0 }?.let { brands ->
+            for ((w, spatial) in search(taps, 0, taps.size, 1, swears, previous, brands).sortedWith(spatialOrder).take(2)) {
+                val text = brands.text(w)
+                if (text.equals(typed, ignoreCase = true) || model.index(text.lowercase()) >= 0) continue
+                readings.add(Reading(text, spatial + lmWeight * BRAND_WORD_COST, (BRAND_WORD_COST * 8).toInt()))
+            }
+        }
         if (taps.size >= 3) {
             fun alone(f: Found) = model.length(f.word) > 1 || model.frequencyCost(f.word) < 56
             fun half(a: Int, b: Int, prev: Int) = search(taps, a, b, 0, swears, prev).sortedWith(spatialOrder)
@@ -452,6 +464,7 @@ internal class SpatialDecoder(val model: TypingModel) {
         // A space tap reads as a letter only within about the bar's top fifth.
         private const val MERGE_REACH = 3.0
         private const val USER_WORD_COST = 11.0
+        private const val BRAND_WORD_COST = 13.0
         private const val KNOWN_WORD_SLACK = 3.0
     }
 }

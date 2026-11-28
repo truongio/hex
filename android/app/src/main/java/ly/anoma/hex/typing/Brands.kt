@@ -3,7 +3,7 @@ package ly.anoma.hex.typing
 import android.content.res.AssetManager
 
 internal class Brands(lines: List<String>) {
-    private val words = HashMap<String, String>()
+    private val spellings = HashMap<String, String>()
     private val pairs = HashMap<String, String>()
     private val followers = HashMap<String, MutableList<String>>()
     private val sorted: List<String>
@@ -13,7 +13,7 @@ internal class Brands(lines: List<String>) {
             if (line.trim().startsWith("#")) continue
             val parts = line.split(Regex("[^\\p{L}\\p{N}'’]+")).filter { it.isNotEmpty() }.map(::normal)
             fun word(i: Int) = parts[i].takeIf { p -> p.none { it.isDigit() } }
-            if (parts.size == 1) word(0)?.let { words.putIfAbsent(it.lowercase(), it) }
+            if (parts.size == 1) word(0)?.let { spellings.putIfAbsent(it.lowercase(), it) }
             for (i in 1 until parts.size) {
                 val before = word(i - 1) ?: continue
                 val after = word(i) ?: continue
@@ -21,13 +21,15 @@ internal class Brands(lines: List<String>) {
                     followers.getOrPut(before.lowercase()) { ArrayList() }.add(after)
             }
         }
-        sorted = words.keys.sorted()
+        sorted = spellings.keys.sorted()
     }
+
+    val words: Collection<String> get() = spellings.values
 
     fun spelling(word: String, previous: String?): String? {
         val lower = normal(word).lowercase()
         if (lower.length < 2) return null
-        return previous?.let { pairs["${normal(it).lowercase()} $lower"] } ?: words[lower]
+        return previous?.let { pairs["${normal(it).lowercase()} $lower"] } ?: spellings[lower]
     }
 
     fun follows(word: String, previous: String?) =
@@ -45,7 +47,7 @@ internal class Brands(lines: List<String>) {
         var i = sorted.binarySearch(lower).let { if (it < 0) -it - 1 else it }
         val out = ArrayList<String>()
         while (i < sorted.size && sorted[i].startsWith(lower)) {
-            if (sorted[i].length > lower.length) out.add(words.getValue(sorted[i]))
+            if (sorted[i].length > lower.length) out.add(spellings.getValue(sorted[i]))
             i++
         }
         return out.sortedBy { it.length }

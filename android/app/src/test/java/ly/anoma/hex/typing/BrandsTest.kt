@@ -78,6 +78,9 @@ class BrandsTest {
                 Triple("tröja från ", "uniq", "Uniqlo"),
                 Triple("handla på ", "hemk", "Hemköp"),
                 Triple("köp en ", "comand", "Comandante"),
+                Triple("tröja från ", "uniqko", "Uniqlo"),
+                Triple("deploy on ", "vercek", "Vercel"),
+                Triple("kaffe från ", "koopi", "Koppi"),
             )) w.strip(before, word).let { if (brand !in it) missing += "$before$word -> $it" }
         }
         assertEquals(emptyList<String>(), missing)
@@ -88,6 +91,13 @@ class BrandsTest {
         assertEquals("Hue", w.predictions("jag har en Philips ").first())
         assertEquals("Watch", w.predictions("min Apple ").first())
         assertFalse("Watch" in w.predictions("jag åt ett apple "))
+    }
+
+    @Test fun aSlippedBrandIsFixed() {
+        val wrong = ArrayList<String>()
+        for ((typed, meant) in mapOf("tröja från uniqko " to "tröja från Uniqlo ", "deploy on vercek " to "deploy on Vercel "))
+            for (w in listOf(TypingWord(sv, true, en), TypingWord(en, true, sv))) w.typed(typed).let { if (it != meant) wrong += "$typed -> $it" }
+        assertEquals(emptyList<String>(), wrong)
     }
 
     @Test fun aProductWordAloneIsStillCorrected() {
