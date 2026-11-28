@@ -5,6 +5,8 @@ import android.content.res.AssetManager
 internal class Brands(lines: List<String>) {
     private val words = HashMap<String, String>()
     private val pairs = HashMap<String, String>()
+    private val followers = HashMap<String, MutableList<String>>()
+    private val sorted: List<String>
 
     init {
         for (line in lines) {
@@ -15,9 +17,11 @@ internal class Brands(lines: List<String>) {
             for (i in 1 until parts.size) {
                 val before = word(i - 1) ?: continue
                 val after = word(i) ?: continue
-                pairs.putIfAbsent(before.lowercase() + " " + after.lowercase(), after)
+                if (pairs.putIfAbsent(before.lowercase() + " " + after.lowercase(), after) == null)
+                    followers.getOrPut(before.lowercase()) { ArrayList() }.add(after)
             }
         }
+        sorted = words.keys.sorted()
     }
 
     fun spelling(word: String, previous: String?): String? {
@@ -28,6 +32,24 @@ internal class Brands(lines: List<String>) {
 
     fun follows(word: String, previous: String?) =
         previous != null && pairs.containsKey("${normal(previous).lowercase()} ${normal(word).lowercase()}")
+
+    fun following(previous: String?, prefix: String = ""): List<String> {
+        val lower = normal(prefix).lowercase()
+        return previous?.let { followers[normal(it).lowercase()] }.orEmpty()
+            .filter { it.length > lower.length && it.lowercase().startsWith(lower) }
+    }
+
+    fun completions(prefix: String): List<String> {
+        val lower = normal(prefix).lowercase()
+        if (lower.isEmpty()) return emptyList()
+        var i = sorted.binarySearch(lower).let { if (it < 0) -it - 1 else it }
+        val out = ArrayList<String>()
+        while (i < sorted.size && sorted[i].startsWith(lower)) {
+            if (sorted[i].length > lower.length) out.add(words.getValue(sorted[i]))
+            i++
+        }
+        return out.sortedBy { it.length }
+    }
 
     companion object {
         private fun normal(text: String) = text.replace('’', '\'')

@@ -61,6 +61,35 @@ class BrandsTest {
         assertEquals(emptyList<String>(), wrong)
     }
 
+    private fun TypingWord.strip(before: String, word: String): List<String> {
+        reset(before)
+        for (c in word) { val p = grid.centres.getValue(c.lowercaseChar()); letter(c.toString(), p.x, p.y, grid) }
+        return strip().map { it.text }
+    }
+
+    @Test fun brandsAreSuggestedWhileTyping() {
+        val missing = ArrayList<String>()
+        for (w in listOf(TypingWord(sv, true, en), TypingWord(en, true, sv))) {
+            for ((before, word, brand) in listOf(
+                Triple("jag köpte en Philips ", "h", "Hue"),
+                Triple("min Philips ", "so", "Sonicare"),
+                Triple("deploy on ", "verc", "Vercel"),
+                Triple("en kopp från ", "koppi", "Koppi"),
+                Triple("tröja från ", "uniq", "Uniqlo"),
+                Triple("handla på ", "hemk", "Hemköp"),
+                Triple("köp en ", "comand", "Comandante"),
+            )) w.strip(before, word).let { if (brand !in it) missing += "$before$word -> $it" }
+        }
+        assertEquals(emptyList<String>(), missing)
+    }
+
+    @Test fun aBrandsProductsComeNext() {
+        val w = TypingWord(sv, true, en)
+        assertEquals("Hue", w.predictions("jag har en Philips ").first())
+        assertEquals("Watch", w.predictions("min Apple ").first())
+        assertFalse("Watch" in w.predictions("jag åt ett apple "))
+    }
+
     @Test fun aProductWordAloneIsStillCorrected() {
         assertEquals("hur mår du ", TypingWord(sv, true).typed("hue mår du "))
     }

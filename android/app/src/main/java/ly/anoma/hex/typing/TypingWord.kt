@@ -134,6 +134,7 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
     fun predictions(before: String, capitalize: Boolean? = null): List<String> {
         if (standIn) return emptyList()
         val text = if (before.lastOrNull()?.let { it.isLetter() || it == '\'' || it == '\u2019' } == true) "$before " else before
+        var brandNext = emptyList<String>()
         val words = when {
             startsSentence(text) -> sentenceStarters[model.language]
             !text.last().isWhitespace() -> return emptyList()
@@ -141,6 +142,7 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
             else -> {
                 val finished = currentToken(text.dropLast(1)) ?: return emptyList()
                 val previous = lookup(finished.lowercase())
+                if (finished.any(Char::isUpperCase)) brandNext = decoder.brands?.following(previous).orEmpty().take(2)
                 val m = other?.model?.takeIf { inModel(it, previous) && !knownHere(previous) } ?: model
                 val index = m.context(previous)
                 val learned = learning?.history?.next(previous, 2).orEmpty()
@@ -152,6 +154,7 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         }.orEmpty()
         val upper = addsCapitals && (capitalize ?: startsSentence(text))
         val out = ArrayList<String>(3)
+        out.addAll(brandNext)
         for (w in words) {
             val shown = if (upper) w.replaceFirstChar { it.uppercase() } else if (addsCapitals) displayed(w) else w.lowercase()
             if (out.none { it.equals(shown, ignoreCase = true) }) out.add(shown)
@@ -256,6 +259,12 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         decoder.personal?.completions(lookup(token))?.forEach { add(yours(it)) }
         if (!standIn) for (w in completions(lower, short = false)) add(shown(w))
         if (readings && token.length < 3) for (r in decision().readings) add(reading(r.text))
+        brandSuggestion()?.let { (brand, phrase) ->
+            if (pool.none { it.equals(brand, ignoreCase = true) } && !brand.equals(token, ignoreCase = true)) {
+                pool.add(if (phrase && fix == null) 0 else minOf(1, pool.size), brand)
+                while (pool.size > size) pool.removeAt(pool.size - 1)
+            }
+        }
         if (pool.isEmpty()) return listOf(typed)
         val first = if (fix != null) Suggestion(fix, Suggestion.Kind.Fix) else Suggestion(pool[0], Suggestion.Kind.Word)
         val words = listOf(first) + pool.drop(1).map { Suggestion(it, Suggestion.Kind.Word) }
@@ -414,6 +423,21 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         val ordinary = here.index(lower) >= 0 && (here.capitals?.percent(lower) ?: -1) < BRAND_CAPITALS
         return if (ordinary && !styled) null else spelling
     }
+    private fun brandSuggestion(): Pair<String, Boolean>? {
+        val brands = decoder.brands ?: return null
+        if (standIn) return null
+        val typed = lookup(token)
+        if (previousWritten().any(Char::isUpperCase) || token.first().isUpperCase())
+            brands.following(previousText, typed).firstOrNull()?.let { return brandCased(it) to true }
+        if (token.length < 3) return null
+        val here = other?.model?.takeIf { otherContext(before) } ?: model
+        return brands.completions(typed).firstOrNull { s ->
+            val lower = s.lowercase()
+            here.index(lower) < 0 || (here.capitals?.percent(lower) ?: -1) >= BRAND_CAPITALS
+        }?.let { brandCased(it) to false }
+    }
+    private fun brandCased(s: String) =
+        if (token.length >= 2 && token.all { it.isUpperCase() } && s.drop(1).none { it.isUpperCase() }) s.uppercase() else s
     private fun previousWritten() = before.trimEnd().takeLastWhile { it.isLetter() || it == '\'' || it == '\u2019' }
     private fun protected() = token.drop(1).any { it.isUpperCase() } ||
         (model.language == "en" && token.lowercase() in shorthand)
