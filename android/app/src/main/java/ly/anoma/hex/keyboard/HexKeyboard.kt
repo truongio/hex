@@ -106,12 +106,13 @@ class HexKeyboard : InputMethodService() {
             readPersonal = { PersonalWords.read(contentResolver, it, bundledWords + feedback.learnedWords) }, background = words,
             emoji = EmojiWords(assets, words),
             learned = { if (preferences.learnFixes) fixes.record(it) },
-            emails = { bundledEmails }, learning = learning)
+            emails = { bundledEmails }, learning = learning, brands = { bundledBrands })
     }
     private val bundledWords by lazy {
         try { assets.open("typing/personal.txt").bufferedReader().use { r -> r.readLines().map(String::trim).filter(String::isNotEmpty) } }
         catch (_: java.io.IOException) { emptyList() }
     }
+    private val bundledBrands by lazy { ly.anoma.hex.typing.Brands.asset(assets) }
     private val learning by lazy { ly.anoma.hex.typing.Learning(java.io.File(filesDir, "learning.tsv")) }
     private val bundledEmails by lazy {
         try { assets.open("typing/emails.txt").bufferedReader().use { r -> r.readLines().map(String::trim).filter(String::isNotEmpty) } }

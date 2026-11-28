@@ -12,6 +12,7 @@ import ly.anoma.hex.speech.DictationEdits
 import ly.anoma.hex.speech.DictationText
 import ly.anoma.hex.speech.Spoken
 import ly.anoma.hex.speech.SpokenText
+import ly.anoma.hex.typing.Brands
 import ly.anoma.hex.typing.KeyGrid
 import ly.anoma.hex.typing.KeyPoint
 import ly.anoma.hex.typing.Learning
@@ -83,6 +84,7 @@ internal class KeyboardEngine(
     private val main: Handler = Handler(Looper.getMainLooper()),
     private val emails: () -> List<String> = { emptyList() },
     private val learning: Learning? = null,
+    private val brands: () -> Brands? = { null },
     /** Labs › Learn from my fixes: what became of a tracked dictation. Null reports nothing; the tracker
      * only follows a dictation when [insertDictation] is told to learn. */
     private val learned: ((DictationEdit) -> Unit)? = null,
@@ -395,7 +397,7 @@ internal class KeyboardEngine(
         resetTyping()
         word = if (wordField) {
             try {
-                fun decoder(code: String) = models.getOrPut(code) { loadDecoder(code).also(::loadPersonal) }.also { it.learning = learning }
+                fun decoder(code: String) = models.getOrPut(code) { loadDecoder(code).also(::loadPersonal) }.also { it.learning = learning; it.brands = brands() }
                 learning?.enabled = feedback.learn
                 TypingWord(decoder(language), feedback.spatial, second?.let(::decoder))
                     .also {

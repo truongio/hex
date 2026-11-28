@@ -398,6 +398,23 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         if (token.firstOrNull()?.isUpperCase() != true && word.drop(1).none { it.isUpperCase() } && ordinary(word)) word.lowercase()
         else matchCase(token, word)
     fun literalChip(suggestions: List<String>) = token.takeIf { it.isNotEmpty() && (suggestions.isEmpty() || blocked(it)) }
+    private fun brandAt(word: String, previous: String?) = decoder.brands?.spelling(lookup(word), previous) != null
+    private fun brand(): String? {
+        val brands = decoder.brands ?: return null
+        val spelling = brands.spelling(lookup(token), previousText) ?: return null
+        if (token.length >= 2 && token.all { it.isUpperCase() }) return null
+        if (token.drop(1).any { it.isUpperCase() }) return null
+        val styled = spelling.drop(1).any { it.isUpperCase() } || spelling.first().isLowerCase()
+        if (token.first().isUpperCase()) return if (styled) spelling else matchCase(token, spelling)
+        if (!addsCapitals) return null
+        if (brands.follows(token, previousText))
+            return spelling.takeIf { previousWritten().firstOrNull()?.isUpperCase() == true }
+        val lower = spelling.lowercase()
+        val here = other?.model?.takeIf { otherContext(before) } ?: model
+        val ordinary = here.index(lower) >= 0 && (here.capitals?.percent(lower) ?: -1) < BRAND_CAPITALS
+        return if (ordinary && !styled) null else spelling
+    }
+    private fun previousWritten() = before.trimEnd().takeLastWhile { it.isLetter() || it == '\'' || it == '\u2019' }
     private fun protected() = token.drop(1).any { it.isUpperCase() } ||
         (model.language == "en" && token.lowercase() in shorthand)
     private fun cased(s: String) = if (token.firstOrNull()?.isUpperCase() == true) s.replaceFirstChar { it.uppercase() } else s
@@ -415,6 +432,7 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         personal?.shortcut(lookup(token))?.let { return it }
         // Your own word: never corrected into another, and spelled your way ("github" -> "GitHub").
         personal?.index(lookup(token))?.takeIf { it >= 0 }?.let { return yours(personal.text(it)).takeIf { s -> s != token } }
+        if (brandAt(token, previousText)) return brand()?.takeIf { it != token }
         if (literalOnly || blocked(token) || token.any(Char::isDigit)) return null
         val lower = lookup(token.lowercase())
         val allCaps = token.length >= 2 && token.all { it.isUpperCase() }
@@ -490,7 +508,9 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         if (standIn || token.isEmpty() || (ending == '.' && token.lowercase() in abbreviations)) return null
         var result: Correction? = null
         if (word?.taps != null && word.space != null && spatial && !literalOnly && taps.size == token.length &&
-            listOf(word.typed, token).none { it.lowercase() in shorthand || decoder.personal?.owns(it) == true }) {
+            listOf(word.typed, token).none { it.lowercase() in shorthand || decoder.personal?.owns(it) == true } &&
+            !brandAt(token, previousText) &&
+            !brandAt(word.typed, previousWord(before.dropLast(word.text.length + 1)).takeIf { it.isNotEmpty() })) {
             val prev = previousWord(before.dropLast(word.text.length + 1)).takeIf { it.isNotEmpty() }
             decoder.merge(word.typed.lowercase(), word.taps, word.space, word.reach, token.lowercase(), taps,
                 model.context(prev.orEmpty()), knows(word.typed), knows(token), suggestSwearWords)?.let { merged ->
@@ -554,6 +574,7 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         val lower = text.lowercase()
         if ((model.language == "en" && lower in shorthand) || decoder.personal?.owns(text) == true) return null
         val prev = previousWord(before.dropLast(text.length + 1)).takeIf { it.isNotEmpty() }
+        if (brandAt(text, prev) || brandAt(next.substringBefore(' '), lower)) return null
         val after = lookup(next.substringBefore(' ')).lowercase().takeIf { s -> s.isNotEmpty() && s.all { it.isLetter() } } ?: return null
         val choice = decoder.inContext(lower, taps, model.context(prev.orEmpty()), after, suggestSwearWords) ?: return null
         return matchCase(text, choice)
@@ -567,7 +588,7 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         return costs.isEmpty() || costs.min() >= COMMON_COST
     }
     private fun knows(spelling: String) = lookup(spelling.lowercase()).let {
-        model.index(it) >= 0 || model.known(it) || it in shorthand || (decoder.personal?.index(it) ?: -1) >= 0 ||
+        brandAt(it, previousText) || model.index(it) >= 0 || model.known(it) || it in shorthand || (decoder.personal?.index(it) ?: -1) >= 0 ||
             other?.model?.let { m -> m.index(it) >= 0 || m.known(it) } == true
     }
 
@@ -648,6 +669,7 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
             return a.takeLast(n) == b.takeLast(n)
         }
         private const val KEPT_WORDS = 8
+        private const val BRAND_CAPITALS = 75
         // Hosts give a window of the text: compare its last 64 characters once both are that long.
         private fun sameText(a: String, b: String) =
             if (a.length >= 64 && b.length >= 64) a.takeLast(64) == b.takeLast(64) else a == b

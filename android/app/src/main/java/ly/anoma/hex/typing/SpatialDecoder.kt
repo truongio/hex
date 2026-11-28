@@ -25,6 +25,7 @@ internal class SpatialDecoder(val model: TypingModel) {
     /** Your own words (`PersonalWords`), read beside the model's; null or empty without any. */
     @Volatile var personal: PersonalWords? = null
     @Volatile var learning: Learning? = null
+    @Volatile var brands: Brands? = null
     private fun lm(previous: Int, word: Int): Double {
         val base = model.languageCost(previous, word)
         val history = learning?.takeIf { it.enabled }?.history ?: return base
