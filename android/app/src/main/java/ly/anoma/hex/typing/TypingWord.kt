@@ -20,16 +20,19 @@ internal data class Suggestion(val text: String, val kind: Kind) {
         fun withEmoji(slots: List<Suggestion>, emoji: String?): List<Suggestion> =
             if (emoji == null) slots else slots.take(SLOTS - 1) + Suggestion(emoji, Kind.Emoji)
 
-        /** The strip's [SLOTS] slots in display order. With a [Kind.Typed] slot they show as given,
-         * except that the emoji is padded into the last slot (so `[Typed]` plus an emoji leaves the
-         * middle empty rather than putting it there). Without one, the likeliest word takes the
-         * middle and the next the left, as Gboard and iPhone place them; the emoji keeps the last. */
+        /** The strip's [SLOTS] slots in display order. What space puts in takes the middle: the fix, else what was
+         * typed. Beside a fix, what was typed takes the left; the other words fill the free slots in order. Without
+         * either, the likeliest word takes the middle and the next the left; the emoji keeps the last. */
         fun place(slots: List<Suggestion>): List<Suggestion?> {
             val shown = arrayOfNulls<Suggestion>(SLOTS)
             val emoji = slots.firstOrNull { it.kind == Kind.Emoji }
             val words = slots.filter { it.kind != Kind.Emoji }
-            if (slots.any { it.kind == Kind.Typed }) {
-                words.take(if (emoji == null) SLOTS else SLOTS - 1).forEachIndexed { i, slot -> shown[i] = slot }
+            val fix = words.firstOrNull { it.kind == Kind.Fix }
+            val typed = words.firstOrNull { it.kind == Kind.Typed }
+            val centre = fix ?: typed
+            if (centre != null) {
+                val others = listOfNotNull(typed.takeIf { fix != null }) + words.filter { it !== fix && it !== typed }
+                shown[1] = centre; shown[0] = others.getOrNull(0); shown[2] = others.getOrNull(1)
             } else {
                 shown[1] = words.getOrNull(0); shown[0] = words.getOrNull(1)
                 shown[2] = words.getOrNull(2)
@@ -243,8 +246,8 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         val near = if (!autocorrect && nearWords && !standIn) replacement() else null
         val pool = ArrayList<String>(4)
         val lower = lookup(token.lowercase())
-        val showTyped = standIn || fix != null || near != null || blocked(token) || knows(lower)
-        val size = if (showTyped) 2 else 3
+        val showTyped = true
+        val size = 2
         val lowered = !addsCapitals && token.none { it.isUpperCase() }
         fun add(word: String) {
             val s = if (lowered && decoder.personal?.owns(word) != true) word.lowercase() else word

@@ -355,13 +355,14 @@ class NeverSuggestTest {
         assertEquals("like", first(like))
         assertTrue(like.toString(), like.none { it.kind == Suggestion.Kind.Fix })
         assertEquals("Like", first(strip("en", "I would ", "Li")))
-        // A word space leaves alone shows itself first; an unfinished one gets three candidates.
+        // What was typed always comes first: space leaves it alone unless a fix follows it.
         val well = strip("en", "", "well")
         assertEquals(Suggestion("well", Suggestion.Kind.Typed), well[0])
         assertEquals(Suggestion("we'll", Suggestion.Kind.Word), well[1])
         val beca = strip("en", "", "beca")
         assertEquals(beca.toString(), 3, beca.size)
-        assertTrue(beca.toString(), beca.none { it.kind == Suggestion.Kind.Typed || it.text.equals("beca", ignoreCase = true) })
+        assertEquals(Suggestion("beca", Suggestion.Kind.Typed), beca[0])
+        assertTrue(beca.toString(), beca.drop(1).none { it.kind == Suggestion.Kind.Fix || it.text.equals("beca", ignoreCase = true) })
         // A fix space will apply sits after what was typed.
         val teh = strip("en", "", "teh", spatial = true)
         assertEquals(listOf(Suggestion("teh", Suggestion.Kind.Typed), Suggestion("the", Suggestion.Kind.Fix)), teh.take(2))

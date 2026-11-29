@@ -47,8 +47,7 @@ internal class SteadyStrip {
         fun withTyped(typed: Suggestion, slots: List<Suggestion>): List<Suggestion?> {
             val emoji = slots.firstOrNull { it.kind == Suggestion.Kind.Emoji }
             val words = slots.filter { it.kind != Suggestion.Kind.Emoji }
-            return if (emoji != null) listOf(typed, words.getOrNull(0), emoji)
-            else listOf(typed, words.getOrNull(1), words.getOrNull(0))
+            return listOf(words.getOrNull(0), typed, emoji ?: words.getOrNull(1))
         }
 
         /** [next] with each word that [last] showed back in its slot, unless what was typed, the fix or the

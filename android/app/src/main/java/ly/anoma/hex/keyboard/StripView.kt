@@ -301,6 +301,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         val shown = List(Suggestion.SLOTS) { slots.getOrNull(it) }
         offered = Array(Suggestion.SLOTS) { shown[it]?.text }
         var chip = -1
+        val fixShown = shown.any { it?.kind == Suggestion.Kind.Fix }
         for (i in 0..2) {
             val slot = shown[i]
             val s = slot?.text.orEmpty()
@@ -308,7 +309,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             val fix = slot?.kind == Suggestion.Kind.Fix
             val emoji = slot?.kind == Suggestion.Kind.Emoji
             if (fix) chip = i
-            this.words[i].text = if (typed) context.getString(R.string.keyboard_literal, s) else s
+            this.words[i].text = if (typed && fixShown) context.getString(R.string.keyboard_literal, s) else s
             this.words[i].background = if (fix) shape(key, dp(15).toFloat()) else null
             slotViews[i].contentDescription = when {
                 s.isEmpty() -> null

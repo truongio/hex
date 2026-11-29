@@ -46,13 +46,13 @@ class EmojiKeywordsTest {
     @Test fun theEmojiIsPaddedIntoTheLastSlot() {
         val typed = Suggestion("smile", Suggestion.Kind.Typed)
         val word = Suggestion("smiley", Suggestion.Kind.Word)
-        assertEquals(listOf(typed, null, Suggestion("😊", Suggestion.Kind.Emoji)),
+        assertEquals(listOf(null, typed, Suggestion("😊", Suggestion.Kind.Emoji)),
             Suggestion.place(Suggestion.withEmoji(listOf(typed), "😊")))
-        assertEquals(listOf(typed, word, Suggestion("😊", Suggestion.Kind.Emoji)),
+        assertEquals(listOf(word, typed, Suggestion("😊", Suggestion.Kind.Emoji)),
             Suggestion.place(Suggestion.withEmoji(listOf(typed, word), "😊")))
         assertEquals(listOf(null, word, Suggestion("😊", Suggestion.Kind.Emoji)),
             Suggestion.place(Suggestion.withEmoji(listOf(word), "😊")))
-        assertEquals(listOf(typed, word, null), Suggestion.place(listOf(typed, word)))
+        assertEquals(listOf(word, typed, null), Suggestion.place(listOf(typed, word)))
     }
 
     @Test fun noEmojiLeavesTheStripAlone() {
