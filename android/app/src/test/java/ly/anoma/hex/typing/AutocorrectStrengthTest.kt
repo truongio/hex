@@ -56,6 +56,24 @@ class AutocorrectStrengthTest {
         }
     }
 
+    private fun TypingWord.typed(before: String, word: String): String? {
+        reset(before)
+        for (c in word) grid.centres.getValue(c).let { letter(c.toString(), it.x, it.y, grid) }
+        return finish(' ', KeyPoint(183.93, 234.5), grid)?.replacement
+    }
+
+    @Test fun anEnglishWordIsNotGivenSwedishAccentsOutsideASwedishSentence() {
+        val learning = Learning(null)
+        repeat(400) { learning.history.note(null, "för"); learning.history.note("jag", "är") }
+        en.learning = learning; sv.learning = learning
+        try {
+            for (strength in AutocorrectStrength.entries) for (before in listOf("", "thanks "))
+                assertNull("$strength '$before'", TypingWord(en, true, sv).also { it.strength = strength }.typed(before, "for"))
+            assertEquals("för", TypingWord(en, true, sv).typed("jag är ", "for"))
+            assertNull(TypingWord(en, true, sv).also { it.strength = AutocorrectStrength.Gentle }.typed("jag är ", "for"))
+        } finally { en.learning = null; sv.learning = null }
+    }
+
     @Test fun clearTyposAreFixedEvenGently() {
         for ((previous, typed, meant) in listOf(Triple("say", "helko", "hello"), Triple("just", "becuase", "because")))
             assertEquals(meant, en.fix(typed, previous, AutocorrectStrength.Gentle))

@@ -502,13 +502,17 @@ internal class SpatialDecoder(val model: TypingModel) {
             val knownLiteral = scored.any { it.second.known }
             val listedOnly = scored.any { it.second.listed } && scored.none { (side, s) -> s.known && !s.listed &&
                 side.decoder.model.index(typed) >= 0 }
-            val readings = ArrayList<Reading>()
-            for ((side, s) in scored) for (r in s.readings) readings.add(Reading(r.text, r.cost + side.switch, r.frequency))
-            readings.sortWith(compareBy<Reading> { it.cost }.thenBy { it.text })
+            val sided = ArrayList<Pair<Side, Reading>>()
+            for ((side, s) in scored) for (r in s.readings) sided.add(side to Reading(r.text, r.cost + side.switch, r.frequency))
+            sided.sortWith(compareBy<Pair<Side, Reading>> { it.second.cost }.thenBy { it.second.text })
+            val readings = sided.mapTo(ArrayList()) { it.second }
             val best = readings.firstOrNull()
+            val bestSide = sided.firstOrNull()?.first
+            val wordElsewhere = bestSide != null && (bestSide.switch > 0 || !strength.known.isFinite()) && scored.any { (side, s) ->
+                side !== bestSide && s.known && !s.listed && side.decoder.model.index(typed) >= 0 }
             // A listed rare word takes a one-word fix as a spelling nobody knows does, but is split into
             // words only as a known word is.
-            val margin = if (best == null || !knownLiteral || foldAccents(best.text.lowercase()) == foldAccents(typed) ||
+            val margin = if (best == null || !knownLiteral || (foldAccents(best.text.lowercase()) == foldAccents(typed) && !wordElsewhere) ||
                 (listedOnly && ' ' !in best.text)) strength.unknown else strength.known
             var replace = if (best != null && cost - best.cost >= margin) best.text else null
             val ceiling = if (knownLiteral) cost + KNOWN_WORD_SLACK else cost
