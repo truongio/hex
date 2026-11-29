@@ -77,25 +77,33 @@ class EnterPressTest {
 
     @Test fun aFlickRunsTheFieldsSubmitActionEvenWhereEnterTypesALineBreak() {
         val chat = Editor()
-        assertEquals(EnterPress.Action, EnterPress.send(chat, EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_ENTER_ACTION, null, 0))
+        assertEquals(FlickSend.Action, EnterPress.send(chat, EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_ENTER_ACTION, null, 0, false))
         assertEquals(listOf(EditorInfo.IME_ACTION_SEND), chat.actions)
         assertEquals(emptyList<Int>(), chat.keys)
-        for (action in listOf(EditorInfo.IME_ACTION_GO, EditorInfo.IME_ACTION_SEARCH, EditorInfo.IME_ACTION_DONE))
-            assertEquals(EnterPress.Action, EnterPress.send(Editor(), action, null, 0))
+        for (action in listOf(EditorInfo.IME_ACTION_GO, EditorInfo.IME_ACTION_SEARCH))
+            assertEquals(FlickSend.Action, EnterPress.send(Editor(), action, null, 0, false))
     }
 
     @Test fun aFlickRunsALabelledActionFirst() {
         val labelled = Editor()
-        assertEquals(EnterPress.Action, EnterPress.send(labelled, EditorInfo.IME_FLAG_NO_ENTER_ACTION, "Post", 42))
+        assertEquals(FlickSend.Action, EnterPress.send(labelled, EditorInfo.IME_FLAG_NO_ENTER_ACTION, "Post", 42, false))
         assertEquals(listOf(42), labelled.actions)
     }
 
-    @Test fun aFlickWithoutASubmitActionPressesEnter() {
-        for (options in listOf(EditorInfo.IME_FLAG_NO_ENTER_ACTION, EditorInfo.IME_ACTION_NEXT, EditorInfo.IME_ACTION_NONE)) {
-            val notes = Editor()
-            assertEquals(EnterPress.Key, EnterPress.send(notes, options, null, 0))
-            assertEquals(emptyList<Int>(), notes.actions)
-            assertEquals(listOf(KeyEvent.KEYCODE_ENTER), notes.keys)
+    @Test fun aFieldWithoutASendActionIsStillAskedToSend() {
+        // Telegram declares no action but sends on IME_ACTION_SEND; Done would only close the keyboard there.
+        for (options in listOf(EditorInfo.IME_FLAG_NO_ENTER_ACTION, EditorInfo.IME_ACTION_DONE, EditorInfo.IME_ACTION_NEXT, 0)) {
+            val chat = Editor()
+            assertEquals(FlickSend.Asked, EnterPress.send(chat, options, null, 0, false))
+            assertEquals(listOf(EditorInfo.IME_ACTION_SEND), chat.actions)
+            assertEquals(emptyList<Int>(), chat.keys)
         }
+    }
+
+    @Test fun aTerminalGetsTheEnterKey() {
+        val terminal = Editor()
+        assertEquals(FlickSend.Key, EnterPress.send(terminal, 0, null, 0, true))
+        assertEquals(emptyList<Int>(), terminal.actions)
+        assertEquals(listOf(KeyEvent.KEYCODE_ENTER), terminal.keys)
     }
 }

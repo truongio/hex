@@ -101,6 +101,7 @@ internal class KeyboardEngine(
     /** Labs › Keyboard › Learn new words: adds a spelling (and its model's language) to Android's personal dictionary. */
     private val learnWord: ((String, String) -> Unit)? = null,
     private val log: TypingLog? = null,
+    private val tapSend: (String) -> Pair<Boolean, String> = { false to "" },
 ) {
     private companion object {
         /** The fix and the decoder's readings wait for this pause in typing: working them out costs a
@@ -983,7 +984,7 @@ internal class KeyboardEngine(
         }
     }
 
-    fun send(failed: () -> Unit) {
+    fun send(failed: (String?) -> Unit) {
         if (!target.connected) return
         log?.enter()
         edited(); adaptive?.forget()
@@ -992,12 +993,23 @@ internal class KeyboardEngine(
         resetTyping(); clearSpaces(); showStrip(emptyList())
         val info = editor
         val b = if (keyEventEditor || secure) null else before()
-        when (EnterPress.send(target, info?.imeOptions ?: 0, info?.actionLabel, info?.actionId ?: 0)) {
-            EnterPress.Action -> tracker.sent()
-            else -> if (b != null) main.postDelayed({
+        fun lineBreakOnly(why: String?) {
+            if (b == null) return
+            main.postDelayed({
                 val now = before()
-                if (now.endsWith("\n") && now == (b + "\n").takeLast(now.length)) { target.deleteCodePointsBefore(1); failed() }
+                if (now.endsWith("\n") && now == (b + "\n").takeLast(now.length)) { target.deleteCodePointsBefore(1); failed(why) }
             }, SEND_CHECK_MS)
+        }
+        val app = info?.packageName
+        when (EnterPress.send(target, info?.imeOptions ?: 0, info?.actionLabel, info?.actionId ?: 0, keyEventEditor)) {
+            FlickSend.Action -> tracker.sent()
+            FlickSend.Asked -> if (b != null && b.isNotBlank()) main.postDelayed({
+                if (before() != b) return@postDelayed
+                val (tapped, why) = if (app != null) tapSend(app) else false to null
+                if (tapped) main.postDelayed({ if (before() == b) failed("$why, but nothing was sent") }, SEND_CHECK_MS)
+                else { target.sendKey(KeyEvent.KEYCODE_ENTER); lineBreakOnly(why) }
+            }, SEND_CHECK_MS)
+            FlickSend.Key -> lineBreakOnly(null)
         }
     }
 

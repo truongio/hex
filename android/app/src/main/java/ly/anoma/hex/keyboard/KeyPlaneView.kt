@@ -53,6 +53,8 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         const val FLICK_SPEED = .9f
         const val SWIPE_MS = 450L
         const val UP_SHARE = .22f
+        const val UP_RIGHT_TAN = 1.73f
+        const val UP_LEFT_TAN = .5f
         fun Int.isLight() = (Color.red(this) * 299 + Color.green(this) * 587 + Color.blue(this) * 114) / 1000 > 128
     }
     private val density = resources.displayMetrics.density
@@ -887,9 +889,13 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         if (!upCan || feedback.choosing) return false
         val dy = upY - e.y
         if (e.eventTime - upAt > SWIPE_MS || dy < -slop) { upCan = false; return false }
-        if (dy < rows.height * UP_SHARE || dy < 2 * kotlin.math.abs(e.x - upX)) return false
+        val dx = e.x - upX
+        if (kotlin.math.hypot(dx, dy) < rows.height * UP_SHARE || dy <= 0f) return false
+        if (dx > dy * UP_RIGHT_TAN || -dx > dy * UP_LEFT_TAN) return false
         upCan = false; swipeX = Float.NaN; flickedUp = true
         clearCallout(); endSlide()
+        tap(context, ime.feedback.haptics, Tap.Press)
+        ime.engine.send { why -> tap(context, ime.feedback.haptics, Tap.Word); if (!why.isNullOrEmpty()) ime.flickNotice(why) }
         return true
     }
     override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
@@ -939,8 +945,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (flickedUp) {
             when (e.actionMasked) {
-                MotionEvent.ACTION_UP -> { flickedUp = false; ime.engine.send { tap(context, ime.feedback.haptics, Tap.Word) } }
-                MotionEvent.ACTION_CANCEL -> flickedUp = false
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> flickedUp = false
             }
             return true
         }

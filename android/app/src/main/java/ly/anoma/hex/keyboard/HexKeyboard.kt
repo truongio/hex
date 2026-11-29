@@ -149,6 +149,9 @@ class HexKeyboard : InputMethodService() {
         currentInputEditorInfo?.let(engine::startInput); engine.configureTyping()
     }
     internal fun openClipSearch() { view?.openClipSearch() }
+    internal fun flickNotice(text: String) {
+        view?.notice(StripNotice(text, getString(R.string.keyboard_note_dismiss), tap = { view?.notice(null) }, dismiss = {}))
+    }
     internal fun pasteFromSearch(text: String) {
         view?.closeClipSearch()
         pasteCopied(text)
@@ -164,7 +167,7 @@ class HexKeyboard : InputMethodService() {
             adaptiveTouch = { if (feedback.adaptiveTouch) AdaptiveTouchStore.get(this) else null },
             swipeUnavailable = ::swipeUnavailable,
             learnWord = ::learnWord,
-            emails = { bundledEmails }, learning = learning, brands = { bundledBrands }, log = typingLog)
+            emails = { bundledEmails }, learning = learning, brands = { bundledBrands }, log = typingLog, tapSend = SendTapper::tap)
     }
     private val bundledWords by lazy {
         try { assets.open("typing/personal.txt").bufferedReader().use { r -> r.readLines().map(String::trim).filter(String::isNotEmpty) } }

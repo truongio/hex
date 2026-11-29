@@ -449,6 +449,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             Rule(); Toggle(stringResource(R.string.settings_emoji_key), stringResource(R.string.settings_emoji_key_detail), !hideEmoji) { typing.hideEmoji = !it }
                             Rule(); Toggle(stringResource(R.string.settings_swipe_delete), stringResource(R.string.settings_swipe_delete_detail), swipeDelete) { typing.swipeDelete = it }
                             Rule(); Toggle(stringResource(R.string.settings_flick_sends), stringResource(R.string.settings_flick_sends_detail), flickSends) { typing.flickSends = it }
+                            if (flickSends) { Rule(); Entry(stringResource(R.string.settings_send_tapper), stringResource(R.string.settings_send_tapper_detail),
+                                stringResource(if (ly.anoma.hex.keyboard.SendTapper.enabled(context)) R.string.settings_send_tapper_on else R.string.settings_send_tapper_off),
+                                { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) }
                             Rule(); Toggle(stringResource(R.string.settings_step_corrections), stringResource(R.string.settings_step_corrections_detail), stepCorrections) { typing.stepCorrections = it }
                             Rule(); Stepper(stringResource(R.string.settings_hold_delay), stringResource(R.string.settings_hold_delay_detail),
                                 "$holdMs ms", { typing.holdMs = holdMs - 25 }, { typing.holdMs = holdMs + 25 })

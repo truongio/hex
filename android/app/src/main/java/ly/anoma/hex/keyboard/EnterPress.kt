@@ -6,6 +6,8 @@ import android.view.inputmethod.EditorInfo
 
 /** What Enter did in a field: ran the field's action, pressed the Enter key, or left a line break for the
  * keyboard to type as text. */
+internal enum class FlickSend { Action, Asked, Key }
+
 internal enum class EnterPress {
     Action, Key, LineBreak;
 
@@ -29,16 +31,16 @@ internal enum class EnterPress {
             return Key
         }
 
-        fun send(target: KeyboardTextTarget, imeOptions: Int, actionLabel: CharSequence?, actionId: Int): EnterPress {
-            if (actionLabel != null && target.performEditorAction(actionId)) return Action
+        fun send(target: KeyboardTextTarget, imeOptions: Int, actionLabel: CharSequence?, actionId: Int, keyEvents: Boolean): FlickSend {
+            if (actionLabel != null && target.performEditorAction(actionId)) return FlickSend.Action
             val action = imeOptions and EditorInfo.IME_MASK_ACTION
-            if (action in SUBMITS && target.performEditorAction(action)) return Action
+            if (action in SUBMITS && target.performEditorAction(action)) return FlickSend.Action
+            if (!keyEvents && target.performEditorAction(EditorInfo.IME_ACTION_SEND)) return FlickSend.Asked
             target.sendKey(KeyEvent.KEYCODE_ENTER)
-            return Key
+            return FlickSend.Key
         }
 
-        private val SUBMITS = setOf(EditorInfo.IME_ACTION_SEND, EditorInfo.IME_ACTION_GO, EditorInfo.IME_ACTION_SEARCH,
-            EditorInfo.IME_ACTION_DONE)
+        private val SUBMITS = setOf(EditorInfo.IME_ACTION_SEND, EditorInfo.IME_ACTION_GO, EditorInfo.IME_ACTION_SEARCH)
 
         /** A text field that holds more than one line: the app's own (MULTI_LINE) or only in the keyboard's
          * full-screen editor (IME_MULTI_LINE). Every other class (number, phone, date, TYPE_NULL) holds one. */
