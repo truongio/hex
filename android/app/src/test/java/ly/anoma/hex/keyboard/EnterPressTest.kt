@@ -74,4 +74,28 @@ class EnterPressTest {
         assertEquals(EnterPress.Key, EnterPress.run(terminal, InputType.TYPE_NULL or InputType.TYPE_TEXT_FLAG_MULTI_LINE, 0, null, 0))
         assertEquals(listOf(KeyEvent.KEYCODE_ENTER), terminal.keys)
     }
+
+    @Test fun aFlickRunsTheFieldsSubmitActionEvenWhereEnterTypesALineBreak() {
+        val chat = Editor()
+        assertEquals(EnterPress.Action, EnterPress.send(chat, EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_ENTER_ACTION, null, 0))
+        assertEquals(listOf(EditorInfo.IME_ACTION_SEND), chat.actions)
+        assertEquals(emptyList<Int>(), chat.keys)
+        for (action in listOf(EditorInfo.IME_ACTION_GO, EditorInfo.IME_ACTION_SEARCH, EditorInfo.IME_ACTION_DONE))
+            assertEquals(EnterPress.Action, EnterPress.send(Editor(), action, null, 0))
+    }
+
+    @Test fun aFlickRunsALabelledActionFirst() {
+        val labelled = Editor()
+        assertEquals(EnterPress.Action, EnterPress.send(labelled, EditorInfo.IME_FLAG_NO_ENTER_ACTION, "Post", 42))
+        assertEquals(listOf(42), labelled.actions)
+    }
+
+    @Test fun aFlickWithoutASubmitActionPressesEnter() {
+        for (options in listOf(EditorInfo.IME_FLAG_NO_ENTER_ACTION, EditorInfo.IME_ACTION_NEXT, EditorInfo.IME_ACTION_NONE)) {
+            val notes = Editor()
+            assertEquals(EnterPress.Key, EnterPress.send(notes, options, null, 0))
+            assertEquals(emptyList<Int>(), notes.actions)
+            assertEquals(listOf(KeyEvent.KEYCODE_ENTER), notes.keys)
+        }
+    }
 }

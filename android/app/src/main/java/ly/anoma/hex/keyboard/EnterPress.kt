@@ -29,6 +29,17 @@ internal enum class EnterPress {
             return Key
         }
 
+        fun send(target: KeyboardTextTarget, imeOptions: Int, actionLabel: CharSequence?, actionId: Int): EnterPress {
+            if (actionLabel != null && target.performEditorAction(actionId)) return Action
+            val action = imeOptions and EditorInfo.IME_MASK_ACTION
+            if (action in SUBMITS && target.performEditorAction(action)) return Action
+            target.sendKey(KeyEvent.KEYCODE_ENTER)
+            return Key
+        }
+
+        private val SUBMITS = setOf(EditorInfo.IME_ACTION_SEND, EditorInfo.IME_ACTION_GO, EditorInfo.IME_ACTION_SEARCH,
+            EditorInfo.IME_ACTION_DONE)
+
         /** A text field that holds more than one line: the app's own (MULTI_LINE) or only in the keyboard's
          * full-screen editor (IME_MULTI_LINE). Every other class (number, phone, date, TYPE_NULL) holds one. */
         fun multiLine(inputType: Int) = inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&

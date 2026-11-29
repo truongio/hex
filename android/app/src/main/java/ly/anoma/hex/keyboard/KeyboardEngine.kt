@@ -106,6 +106,7 @@ internal class KeyboardEngine(
         /** The fix and the decoder's readings wait for this pause in typing: working them out costs a
          * search (2 ms median, 16 ms p95 per letter on the API 31 emulator), which shouldn't delay keys. */
         const val CHIP_PAUSE_MS = 100L
+        const val SEND_CHECK_MS = 250L
         /** Undo dictation stays this long unless something else happens first (iPhone Hex: 12 s). */
         const val UNDO_MS = 12_000L
         const val EMAIL_PREFIX = 3
@@ -979,6 +980,24 @@ internal class KeyboardEngine(
             EnterPress.Key -> if (!keyEventEditor) {
                 teachEnd(b); showPredictions(if (word != null) before() else null); inputDone()
             }
+        }
+    }
+
+    fun send(failed: () -> Unit) {
+        if (!target.connected) return
+        log?.enter()
+        edited(); adaptive?.forget()
+        learnEmails()
+        word?.takeIf { canEndWord() }?.textReplacement(before())?.let { replace(it.original, smartWord(it.replacement)) }
+        resetTyping(); clearSpaces(); showStrip(emptyList())
+        val info = editor
+        val b = if (keyEventEditor || secure) null else before()
+        when (EnterPress.send(target, info?.imeOptions ?: 0, info?.actionLabel, info?.actionId ?: 0)) {
+            EnterPress.Action -> tracker.sent()
+            else -> if (b != null) main.postDelayed({
+                val now = before()
+                if (now.endsWith("\n") && now == (b + "\n").takeLast(now.length)) { target.deleteCodePointsBefore(1); failed() }
+            }, SEND_CHECK_MS)
         }
     }
 

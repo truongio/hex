@@ -172,6 +172,8 @@
     <string name="keyboard_height_extra_tall">Extra tall</string>
     <string name="settings_autocorrect">Autocorrect</string>
     <string name="settings_autocorrect_detail">Fixes typos when you press space</string>
+    <string name="settings_flick_sends">Flick up to send</string>
+    <string name="settings_flick_sends_detail">A quick flick up on the keys sends where the app allows it. With Swipe typing on, flick up from Enter</string>
     <string name="settings_strength">Autocorrect strength</string>
     <string name="settings_strength_detail">Gentle leaves real words alone, Aggressive fixes more</string>
     <string name="settings_strength_gentle">Gentle</string>
