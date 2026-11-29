@@ -190,7 +190,7 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
             return held.filter { it != currency }.map { it.toString() }
         }
 
-        val periodHolds = listOf(listOf("?", ",", "!"))
+        val periodHolds = listOf(listOf("?", ".", ",", "!"))
         const val PERIOD_DEFAULT = 1
 
         /** SwiftKey layout's held period: one row, the period under the finger. A sideways flick picks at once. */

@@ -554,7 +554,7 @@ class InsertionTest {
         assertEquals(null, KeyboardLetters.digit(0, 10))                 // å, ü: no digit
         assertEquals(null, KeyboardLetters.digit(1, 0))
         assertEquals("¢", LetterFeedback.symbolHolds('$').first())
-        assertEquals(",", LetterFeedback.periodHolds[0][LetterFeedback.PERIOD_DEFAULT])
+        assertEquals(".", LetterFeedback.periodHolds[0][LetterFeedback.PERIOD_DEFAULT])
         assertEquals(emptyList<String>(), LetterFeedback.symbolHolds('@'))
     }
     @Test fun heldLettersOfferSymbolsWhenTheLabIsOn() {

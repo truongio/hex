@@ -18,9 +18,9 @@ class ForkLayoutTest {
         }
     }
 
-    @Test fun thePeriodHoldsOnlyExclamationCommaQuestion() {
-        assertEquals(listOf(listOf("?", ",", "!")), LetterFeedback.periodHolds)
-        assertEquals(",", LetterFeedback.periodHolds[0][LetterFeedback.PERIOD_DEFAULT])
+    @Test fun thePeriodHoldsExclamationCommaPeriodQuestion() {
+        assertEquals(listOf(listOf("?", ".", ",", "!")), LetterFeedback.periodHolds)
+        assertEquals(".", LetterFeedback.periodHolds[0][LetterFeedback.PERIOD_DEFAULT])
     }
 
     @Test fun theLettersHoldTheForksSymbols() {
