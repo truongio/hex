@@ -132,8 +132,29 @@ class HexKeyboard : InputMethodService() {
         TypingLog({ feedback.typingLog }, store::append, store::flush,
             build = "${ly.anoma.hex.BuildConfig.VERSION_NAME} (${ly.anoma.hex.BuildConfig.VERSION_CODE})")
     }
+    private val routed by lazy {
+        RoutedTarget(LoggedTarget(InputConnectionTarget(this), typingLog)).also {
+            it.changed = { q -> view?.searchChanged(q) }
+            it.entered = { view?.searchMatches?.firstOrNull()?.let { m -> pasteFromSearch(m.text) } }
+        }
+    }
+    internal fun beginClipSearch() {
+        routed.begin()
+        engine.startInput(RoutedTarget.editor(packageName)); engine.configureTyping()
+        view?.searchChanged("")
+    }
+    internal fun endClipSearch() {
+        if (!routed.searching) return
+        routed.end()
+        currentInputEditorInfo?.let(engine::startInput); engine.configureTyping()
+    }
+    internal fun openClipSearch() { view?.openClipSearch() }
+    internal fun pasteFromSearch(text: String) {
+        view?.closeClipSearch()
+        pasteCopied(text)
+    }
     internal val engine by lazy {
-        KeyboardEngine(LoggedTarget(InputConnectionTarget(this), typingLog), feedback, { layoutLanguage }, { typingLanguage },
+        KeyboardEngine(routed, feedback, { layoutLanguage }, { typingLanguage },
             { SpatialDecoder(TypingModel.asset(assets, it)) },
             readPersonal = { PersonalWords.read(contentResolver, it, bundledWords + feedback.learnedWords,
                 if (feedback.importedWords) ImportedWords.read(this) else emptyList()) },
@@ -342,6 +363,7 @@ class HexKeyboard : InputMethodService() {
         // WebViews and Compose restart one view to move between their inputs, which Hex can't tell from the same field.
         field.started(attribute.packageName)
         capture.leave()
+        view?.closeClipSearch(); routed.end()
         engine.startInput(attribute)
         inField = true
     }
@@ -386,6 +408,7 @@ class HexKeyboard : InputMethodService() {
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int,
                                    candidatesStart: Int, candidatesEnd: Int) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (routed.searching) return
         engine.updateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd)
     }
 

@@ -71,11 +71,15 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     // Keyboard tools): emoji, paste, Hex's Keyboard settings and undo of the last autocorrection.
     private val toolsRow = LinearLayout(context)
     private val toolEmoji = toolButton(R.drawable.ic_emoji, R.string.keyboard_emoji) { host.openEmoji() }
-    private val toolPaste = toolButton(R.drawable.ic_paste, R.string.keyboard_tool_paste) { ime.pasteClipboard() }
+    private val toolPaste = toolButton(R.drawable.ic_paste, R.string.keyboard_tool_paste, ::pasteHeld) { ime.pasteClipboard() }
     private val toolClipboard = toolButton(R.drawable.ic_clipboard, R.string.keyboard_menu_clipboard) { host.openClipboard() }
     private val toolSettings = toolButton(R.drawable.ic_settings, R.string.keyboard_tool_settings) { ime.openKeyboardSettings() }
     private val toolUndo = toolButton(R.drawable.ic_undo, R.string.keyboard_tool_undo) { ime.engine.undoAutocorrection() }
-    private val pinnedPaste = toolButton(R.drawable.ic_paste, R.string.keyboard_tool_paste) { ime.pasteClipboard() }
+    private val pinnedPaste = toolButton(R.drawable.ic_paste, R.string.keyboard_tool_paste, ::pasteHeld) {
+        if (clipboard.hasPrimaryClip()) ime.pasteClipboard() else pasteHeld()
+    }
+    private fun history() = ime.feedback.clipboardHistory && !ime.engine.secure
+    private fun pasteHeld() { if (history()) host.openClipboard() }
     private val clipboard = context.getSystemService(ClipboardManager::class.java)
     // Undo dictation, in the slots' place after a dictation (iPhone Hex's chip).
     private val undoChip = TextView(context)
@@ -389,7 +393,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             clipboard = { clipboard.hasPrimaryClip() }, history = { ime.feedback.clipboardHistory })
         val pinned = KeyboardTools.pinnedPaste(enabled = ime.feedback.pinnedPaste,
             busy = !idle || choosing || chips || noted, secure = { ime.engine.secure },
-            clipboard = { clipboard.hasPrimaryClip() })
+            clipboard = { clipboard.hasPrimaryClip() || history() && ClipboardHistory.items(context).isNotEmpty() })
         pinnedPaste.visibility = if (pinned) VISIBLE else GONE
         noticeRow.visibility = if (noted) VISIBLE else GONE
         undoBox.visibility = if (undo) VISIBLE else GONE
@@ -516,12 +520,13 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     }
 
     /** One of the strip's tools: its icon on the strip's line, with the cancel key's round press. */
-    private fun toolButton(res: Int, label: Int, action: () -> Unit) = FrameLayout(context).apply {
+    private fun toolButton(res: Int, label: Int, hold: (() -> Unit)? = null, action: () -> Unit) = FrameLayout(context).apply {
         isFocusable = true; contentDescription = context.getString(label)
         addView(View(context).apply { isDuplicateParentStateEnabled = true; background = pressable(android.graphics.Color.TRANSPARENT) },
             LayoutParams(pill, pill, Gravity.CENTER))
         addView(icon(res), LayoutParams(dp(19), dp(19), Gravity.CENTER))
         setOnClickListener { action() }
+        if (hold != null) setOnLongClickListener { hold(); true }
     }
     private fun icon(res: Int) = ImageView(context).apply { setImageResource(res); imageTintList = ColorStateList.valueOf(ink) }
     private fun shape(fill: Int, radius: Float) = GradientDrawable().apply { setColor(fill); cornerRadius = radius }

@@ -23,6 +23,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Li
     private val strip = StripView(context, ime, this)
     private val keys = KeyPlaneView(context, ime, this, feedback, size)
     private val menu: SpeechMenu
+    private val search: ClipSearchView
     private var phase = SpeechPhase.Idle
     /** Where the key held for More characters was, so TalkBack's focus can go back to it. */
     private var heldAt: IntArray? = null
@@ -47,6 +48,9 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Li
         }
         setBackgroundColor(context.getColor(R.color.keyboard))
         addView(strip, LayoutParams(LayoutParams.MATCH_PARENT, strip.stripHeight))
+        search = ClipSearchView(context, strip.stripHeight, paste = ime::pasteFromSearch, close = ::closeClipSearch)
+            .apply { visibility = GONE }
+        addView(search, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(keys, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         menu = SpeechMenu(context, ime, strip::title, ::closeMenu).apply { visibility = GONE }
         addView(menu, LayoutParams(-1, keys.menuHeight))
@@ -78,6 +82,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Li
      * replaces its toolbar too); ABC brings both back. */
     fun openEmoji() {
         if (strip.recording) return
+        closeClipSearch()
         closeMenu(); ime.engine.clearForDictation()
         strip.visibility = GONE; keys.openEmoji(strip.stripHeight)
     }
@@ -92,8 +97,24 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Li
         params.height = keys.menuHeight
         menu.layoutParams = params
     }
+    val searching get() = search.visibility == VISIBLE
+    val searchMatches get() = search.matches
+    fun openClipSearch() {
+        if (strip.recording) return
+        closeMenu(configure = false); closeEmoji()
+        strip.visibility = GONE; search.visibility = VISIBLE; keys.visibility = VISIBLE
+        ime.beginClipSearch()
+    }
+    fun searchChanged(query: String) { if (searching) search.show(query) }
+    fun closeClipSearch() {
+        if (!searching) return
+        search.visibility = GONE; strip.visibility = VISIBLE
+        ime.endClipSearch()
+        strip.update()
+    }
     fun openMenu() {
         if (strip.recording) return
+        closeClipSearch()
         closeEmoji()
         resizeMenu()
         keys.visibility = GONE; menu.visibility = VISIBLE
@@ -130,7 +151,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Li
         cue(this.phase, phase); this.phase = phase
         val idle = phase == SpeechPhase.Idle
         strip.prepare(phase, hint)
-        if (!idle) { heldAt = null; closeMenu() }
+        if (!idle) { heldAt = null; closeMenu(); closeClipSearch() }
         strip.status(phase, hint, menu.visibility == VISIBLE, note)
         // Keep the snapshotted paste language visible until this dictation has finished.
         if (idle) keys.refreshSpace()
@@ -153,5 +174,5 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Li
     fun setLevel(value: Float) = strip.setLevel(value)
     fun cancelGestures() { strip.cancelGestures(); keys.cancelGestures() }
     /** The editor went away: the next one starts on the letters. */
-    fun reset() { heldAt = null; closeMenu(); closeEmoji() }
+    fun reset() { heldAt = null; closeMenu(); closeEmoji(); closeClipSearch() }
 }

@@ -10,14 +10,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** A text Labs › Keyboard › Clipboard history keeps: what was copied, when Android says it was, and whether it is pinned. */
-internal data class CopiedText(val text: String, val copiedAt: Long, val pinned: Boolean = false)
+internal data class CopiedText(val text: String, val copiedAt: Long, val pinned: Boolean = false, val brief: Boolean = false)
 
 /** Clipboard history's rules, without Android: what is kept, in which order and for how long. */
 internal object ClipboardRules {
     /** Unpinned texts kept, newest first; pinned ones have their own limit. */
-    const val RECENT = 20
-    const val PINNED = 20
-    /** An unpinned text goes an hour after it was copied, as Android 13's own clipboard and Gboard's history. */
+    const val RECENT = 5_000
+    const val PINNED = 500
+    /** A brief text (one that looks like a password) goes an hour after it was copied; every other text stays. */
     const val LIFETIME_MS = 60 * 60 * 1000L
     const val MAX_LENGTH = 10_000
     /** ClipDescription.EXTRA_IS_SENSITIVE from Android 13; password managers set the same key below it. */
@@ -38,20 +38,37 @@ internal object ClipboardRules {
     fun own(extra: (String) -> Boolean) = extra(OWN)
 
     /** [text] copied at [at]: a text kept already moves to the top and keeps its pin. */
-    fun add(items: List<CopiedText>, text: String, at: Long): List<CopiedText> {
+    fun add(items: List<CopiedText>, text: String, at: Long, brief: Boolean = false): List<CopiedText> {
         val pinned = items.any { it.text == text && it.pinned }
-        return ordered(listOf(CopiedText(text, at, pinned)) + items.filter { it.text != text })
+        return ordered(listOf(CopiedText(text, at, pinned, brief && !pinned)) + items.filter { it.text != text })
     }
 
-    /** What is still kept at [now]: pinned first, then the newest. An unpinned text an hour old goes, and so does one
-     * dated after [now] by a clock set back, rather than staying for longer than an hour. */
+    fun passwordLike(text: String): Boolean {
+        val t = text.trim()
+        if (t.length !in 12..128 || t.any { it.isWhitespace() } || "://" in t || t.startsWith("www.", ignoreCase = true)) return false
+        val classes = listOf(t.any { it.isUpperCase() }, t.any { it.isLowerCase() }, t.any { it.isDigit() },
+            t.any { !it.isLetterOrDigit() })
+        return classes.count { it } >= 3
+    }
+
+    fun search(items: List<CopiedText>, query: String, folded: (CopiedText) -> String = { fold(it.text) }): List<CopiedText> {
+        val words = fold(query).split(' ').filter(String::isNotEmpty)
+        if (words.isEmpty()) return items
+        return items.filter { item -> folded(item).let { text -> words.all { it in text } } }
+    }
+
+    fun fold(s: String) = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
+        .filter { it !in '\u0300'..'\u036f' }.replace(Regex("\\s+"), " ")
+
+    /** What is still kept at [now]: pinned first, then the newest. A brief unpinned text an hour old goes, and so does
+     * one dated after [now] by a clock set back, rather than staying for longer than an hour. */
     fun current(items: List<CopiedText>, now: Long): List<CopiedText> =
-        ordered(items.filter { it.pinned || now - it.copiedAt in 0 until LIFETIME_MS })
+        ordered(items.filter { it.pinned || !it.brief || now - it.copiedAt in 0 until LIFETIME_MS })
 
     /** When the next unpinned text kept at [now] expires, or null when none will (nothing kept, or every text pinned):
      * the keyboard sets its timer for that moment, and none at all when this is null. */
     fun nextExpiry(items: List<CopiedText>, now: Long): Long? =
-        current(items, now).filter { !it.pinned }.minOfOrNull { it.copiedAt + LIFETIME_MS }
+        current(items, now).filter { !it.pinned && it.brief }.minOfOrNull { it.copiedAt + LIFETIME_MS }
 
     private fun ordered(items: List<CopiedText>): List<CopiedText> {
         val (pinned, recent) = items.partition { it.pinned }
@@ -59,7 +76,7 @@ internal object ClipboardRules {
     }
 
     fun pin(items: List<CopiedText>, text: String, on: Boolean) =
-        ordered(items.map { if (it.text == text) it.copy(pinned = on) else it })
+        ordered(items.map { if (it.text == text) it.copy(pinned = on, brief = it.brief && !on) else it })
     fun delete(items: List<CopiedText>, text: String) = items.filter { it.text != text }
     /** Clear: every unpinned text goes, pinned ones stay. */
     fun clear(items: List<CopiedText>) = items.filter { it.pinned }
@@ -145,7 +162,7 @@ internal object ClipboardHistory {
         // The first item's own text only: coerceToText would open a content: address.
         val text = clip()?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
         if (!ClipboardRules.keeps(text, isText, sensitive, own, secureField, noLearning)) { write(context); return }
-        update(context, ClipboardRules.add(items, text!!, at))
+        update(context, ClipboardRules.add(items, text!!, at, ClipboardRules.passwordLike(text)))
     }
 
     @Synchronized fun pin(context: Context, text: String, on: Boolean) =
@@ -169,12 +186,12 @@ internal object ClipboardHistory {
         val json = JSONObject(String(file(context).readFully()))
         seen = json.optLong("seen")
         val list = json.getJSONArray("items")
-        List(list.length()) { i -> list.getJSONObject(i).let { CopiedText(it.getString("text"), it.getLong("at"), it.optBoolean("pinned")) } }
+        List(list.length()) { i -> list.getJSONObject(i).let { CopiedText(it.getString("text"), it.getLong("at"), it.optBoolean("pinned"), it.optBoolean("brief")) } }
     }.getOrDefault(emptyList())
 
     private fun write(context: Context) {
         val json = JSONObject().put("seen", seen).put("items", JSONArray().apply {
-            loaded.orEmpty().forEach { put(JSONObject().put("text", it.text).put("at", it.copiedAt).put("pinned", it.pinned)) }
+            loaded.orEmpty().forEach { put(JSONObject().put("text", it.text).put("at", it.copiedAt).put("pinned", it.pinned).put("brief", it.brief)) }
         })
         val f = file(context)
         val out = f.startWrite()

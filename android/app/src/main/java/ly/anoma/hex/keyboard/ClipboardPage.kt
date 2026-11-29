@@ -20,10 +20,12 @@ import kotlin.math.roundToInt
  * closes the menu; a hold keeps the text in view and adds Pin, Delete and Cancel under it. Clear asks first and says
  * that pinned texts stay. The tiles take the system's key colour, as the emoji panel does, whatever the key colours. */
 internal class ClipboardPage(private val context: Context, private val body: LinearLayout,
-                             private val paste: (String) -> Unit, private val redraw: () -> Unit) {
+                             private val paste: (String) -> Unit, private val redraw: () -> Unit,
+                             private val search: () -> Unit = {}) {
     /** The text held for Pin and Delete, and whether Clear is asking. Both reset when the page opens. */
     var holding: String? = null
     var clearing = false
+    var shown = PAGE
     private val density = context.resources.displayMetrics.density
     private fun dp(n: Float) = (density * n).roundToInt()
     private fun s(id: Int) = context.getString(id)
@@ -37,9 +39,31 @@ internal class ClipboardPage(private val context: Context, private val body: Lin
             }, LinearLayout.LayoutParams(-1, -2))
             return
         }
+        searchTile()
         header(items.count { !it.pinned })
-        items.forEach(::tile)
+        items.take(shown).forEach(::tile)
+        if (items.size > shown) body.addView(action(R.string.keyboard_clipboard_more) { shown += PAGE; redraw() },
+            LinearLayout.LayoutParams(-1, dp(48f)))
         body.addView(View(context), LinearLayout.LayoutParams(-1, dp(KeyboardMetrics.GAP)))
+    }
+
+    private fun searchTile() {
+        val tile = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(44f); setPadding(dp(14f), 0, dp(14f), 0)
+            background = keyShape(false); isFocusable = true; contentDescription = s(R.string.keyboard_clipboard_search)
+            setOnClickListener { holding = null; clearing = false; search() }
+        }
+        tile.addView(android.widget.ImageView(context).apply {
+            setImageResource(R.drawable.ic_action_search)
+            imageTintList = android.content.res.ColorStateList.valueOf(color(R.color.quiet))
+        }, LinearLayout.LayoutParams(dp(18f), dp(18f)).apply { marginEnd = dp(10f) })
+        tile.addView(text(s(R.string.keyboard_clipboard_search), 15f, 450, R.color.quiet).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        body.addView(tile, LinearLayout.LayoutParams(-1, -2).apply {
+            val side = dp(KeyboardMetrics.SIDE + KeyboardMetrics.GAP / 2)
+            marginStart = side; marginEnd = side; topMargin = dp(KeyboardMetrics.GAP)
+        })
     }
 
     /** The line above the tiles: how to use them, and Clear at its end; while Clear asks, its question instead. */
@@ -129,5 +153,9 @@ internal class ClipboardPage(private val context: Context, private val body: Lin
     private fun text(value: String, size: Float, weight: Int, color: Int) = TextView(context).apply {
         text = value; setTextSize(TypedValue.COMPLEX_UNIT_DIP, size); useInter(weight); includeFontPadding = false
         setTextColor(color(color))
+    }
+
+    companion object {
+        const val PAGE = 50
     }
 }
