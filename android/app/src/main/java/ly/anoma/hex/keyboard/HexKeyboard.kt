@@ -502,11 +502,11 @@ class HexKeyboard : InputMethodService() {
         capture.cancel()
         if (!switchToNextInputMethod(false)) getSystemService(InputMethodManager::class.java).showInputMethodPicker()
     }
-    private fun idleHint() = getString(when {
-        engine.secure -> R.string.keyboard_hint_password
-        checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED -> R.string.keyboard_hint_microphone
-        else -> R.string.keyboard_hint_hold
-    })
+    private fun idleHint() = when {
+        engine.secure -> getString(R.string.keyboard_hint_password)
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED -> getString(R.string.keyboard_hint_microphone)
+        else -> ""
+    }
     // Labs › Keyboard › Learn new words: what this process added, touched only on the words thread.
     private val added = HashSet<String>()
     /** Labs › Keyboard › Learn new words: [word] joins Android's personal dictionary off the main thread (the content

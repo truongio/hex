@@ -106,7 +106,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     /** Labs › Keyboard › Hex key on the left, as [placeHexKey] last laid the strip out. */
     private var hexKeyLeft = false
     private var reveal: ValueAnimator? = null
-    private val holdHint = context.getString(R.string.keyboard_hint_hold)
+    private val holdHint = ""
     var hint = holdHint
         private set
     /** The Hex menu replaces the keys. */

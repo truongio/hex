@@ -54,7 +54,7 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard) : Li
         addView(keys, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         menu = SpeechMenu(context, ime, strip::title, ::closeMenu).apply { visibility = GONE }
         addView(menu, LayoutParams(-1, keys.menuHeight))
-        status(SpeechPhase.Idle, context.getString(R.string.keyboard_hint_hold))
+        status(SpeechPhase.Idle, "")
     }
 
     /** Whether these keys are still the size Settings asks for: a new height needs a new view. */
