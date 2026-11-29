@@ -599,8 +599,14 @@ internal class KeyboardEngine(
         undo = null
         if (w.token.isEmpty()) {
             val b = takeHeldSpace(before())
-            prefix = b.takeLast(40); w.reset(b)
-            if (!w.startsWord(b) || !canEndWord()) { type(text); return }
+            val partial = if (!w.startsWord(b) && canEndWord() && !digit) TypingWord.currentToken(b)
+                ?.takeIf { it.length < TypingWord.MAX_LENGTH && target.after(1)?.firstOrNull()?.isLetter() != true } else null
+            if (partial != null) {
+                prefix = b.dropLast(partial.length).takeLast(40); w.resume(partial, prefix); expectedCaret = -1
+            } else {
+                prefix = b.takeLast(40); w.reset(b)
+                if (!w.startsWord(b) || !canEndWord()) { type(text); return }
+            }
         }
         clearSpaces()
         if (w.token.length >= TypingWord.MAX_LENGTH) { type(text); return }
