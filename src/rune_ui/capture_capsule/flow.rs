@@ -11,8 +11,9 @@ use crate::capture_host::routing::rule_match::shorten_home;
 use crate::capture_host::{AskedBy, AutoSendBy, CaptureNeed, RuleMatch};
 use crate::desktop::i18n::{tr, tr_fill};
 
-use super::tuning::{self, CapsuleFlow};
+use super::tuning;
 mod done;
+mod keys;
 mod press;
 mod routes;
 mod step;
@@ -52,9 +53,6 @@ pub(crate) const DISCARD_LINGER_S: f64 = 1.5;
 /// The rows a finished capture's suggestions show under it, when the
 /// router has that many, and the most a search shows.
 pub(crate) const SUGGEST_ROWS: usize = 5;
-/// The menu-bar flow's hint of the guesses stays this long, then the
-/// capsule folds into Hex's menu-bar item, where the capture waits.
-pub(crate) const MENU_HINT_S: f64 = 4.0;
 /// The permission helper waits this long for a grant, then folds; the
 /// capture shortcut brings it back.
 pub(crate) const PERMISSION_HOLD_S: f64 = 120.0;
@@ -255,10 +253,6 @@ pub(crate) enum Input {
     Failed(Failure, Option<String>),
     /// An iPhone was cabled (true) or unplugged.
     Phone(bool),
-    /// The target chips spring open: only the playground's stories now;
-    /// a recording's capsule shows its toolbar instead.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    Chips,
     /// Annotate started (true) or stopped drawing: the pen lights.
     Drawing(bool),
     /// The recording got its first click, scroll, or stroke: the chips
@@ -430,6 +424,12 @@ pub(crate) struct List {
     pub(crate) always: Option<(String, bool)>,
     /// Opened from a queued send via `⌄`, so the footer also offers Cancel send.
     pub(crate) queued: bool,
+    /// How many of `rows`, from the top, are suggestions; the rest are
+    /// recent sessions, under their own header.
+    pub(crate) suggested: usize,
+    /// The suggestions take the arrow keys (Labs › Arrow keys pick a
+    /// session): the selected row is highlighted and says ⏎ sends.
+    pub(crate) arrows: bool,
 }
 
 impl List {
@@ -442,10 +442,6 @@ impl List {
 impl List {
     pub(crate) fn rows(&self) -> impl Iterator<Item = &Dest> {
         self.rows.iter()
-    }
-
-    pub(crate) fn selected_dest(&self) -> Option<&Dest> {
-        self.rows().nth(self.selected)
     }
 
     pub(crate) fn target_dest(&self) -> Option<&Dest> {
@@ -592,14 +588,6 @@ pub(crate) struct Done {
     pub(crate) open: Option<(TextEdit, List)>,
     pub(crate) inspect: bool,
     pub(crate) paste: bool,
-    /// The guesses in the capsule itself, picked with a click: chips
-    /// in the menu-bar flow, rows in the cursor's card and the notch.
-    /// Each is a name and its quiet reason.
-    pub(crate) picks: Vec<(String, String)>,
-    /// The toast's "Next ⇥": more than one guess to go through.
-    pub(crate) cycle: bool,
-    /// The label is the toast's one guess: a click on it sends there.
-    pub(crate) sends: bool,
     /// About no capture (the permission helper): its glyph never gives
     /// way to an earlier capture's frame.
     pub(crate) no_frame: bool,
@@ -630,9 +618,6 @@ impl Done {
             open: None,
             inspect: false,
             paste: false,
-            picks: Vec::new(),
-            cycle: false,
-            sends: false,
             no_frame: false,
         }
     }
@@ -762,6 +747,23 @@ struct Routed {
     queued: bool,
 }
 
+impl Routed {
+    /// Compact finished capsule with reachable destinations still awaiting a
+    /// send (`Copied [→ ACME ⌄]`, `Annotation copied [Send to…]`, or folded
+    /// `Taken back [Send to…]`): pressing the capture shortcut opens search.
+    pub(super) fn compact_searchable(&self) -> bool {
+        self.open.is_none()
+            && !self.sending
+            && !self.delivered
+            && self.already_with.is_none()
+            && !matches!(
+                self.route,
+                Route::Rule { .. } | Route::ResolvingRule { .. } | Route::Unreachable { .. }
+            )
+            && sections(&self.route) != (&[][..], &[][..])
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Open {
     query: Box<TextEdit>,
@@ -777,6 +779,9 @@ struct Open {
     /// The row the pointer moved onto, until it leaves the row, a key
     /// moves the highlight, or the rows change under it.
     pointed: Option<usize>,
+    /// Labs › Arrow keys pick a session opened these suggestions: the
+    /// arrows move a highlight over them, Return sends it, Escape folds.
+    arrows: bool,
 }
 
 impl Open {
@@ -788,6 +793,16 @@ impl Open {
             back: false,
             shift: false,
             pointed: None,
+            arrows: false,
+        }
+    }
+
+    /// The suggestions a capture opens with under Labs › Arrow keys pick a
+    /// session, the best one highlighted.
+    fn arrows() -> Self {
+        Self {
+            arrows: true,
+            ..Self::suggesting()
         }
     }
 }
@@ -846,6 +861,17 @@ impl Sent {
     }
 }
 
+/// What the pointer moving on the capsule changed.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Moved {
+    /// The keys the capsule takes from Hex's tap.
+    pub(crate) keys: bool,
+    /// A countdown started or stopped holding: the ring stands still.
+    pub(crate) held: bool,
+    /// What the host should do ([`Action::Hold`] for a rule's send).
+    pub(crate) actions: Vec<Action>,
+}
+
 /// An Undo countdown the pointer holds: since when, and the window's end
 /// as it stood.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -901,6 +927,12 @@ pub(crate) struct Flow {
     /// a list that opens or grows under a resting pointer is hovered too,
     /// while Kit may still be typing in the app in front.
     aimed: bool,
+    /// The pointer moved on the capsule since it came on, or since the
+    /// capture's newest stage or answer: only then does it hold a
+    /// countdown. A capsule that turns into a countdown under a resting
+    /// pointer (the one that just clicked ■ to stop) is hovered too, but
+    /// nobody is reading it, so its countdown runs.
+    touched: bool,
     /// The pointer holds the Undo countdown: nothing sends or expires
     /// until it leaves.
     pause: Option<Pause>,
@@ -921,6 +953,12 @@ pub(crate) struct Flow {
     /// On Linux the capsule shows Paste first and Send to… waits for a
     /// click, so Dax can paste again without a list in the way.
     suggest_on_route: bool,
+    /// The capture shortcut presses Paste while it shows (Labs › Shortcut
+    /// pastes a capture).
+    shortcut_pastes: bool,
+    /// A finished capture opens its top sessions for the arrow keys (Labs ›
+    /// Arrow keys pick a session).
+    arrow_suggestions: bool,
     /// Annotate draws now.
     drawing: bool,
     /// A capture that just finished with no screen asked for the
@@ -945,6 +983,7 @@ impl Flow {
             written: None,
             hovered: false,
             aimed: false,
+            touched: false,
             pause: None,
             hold_floor: 0.0,
             phone: false,
@@ -953,6 +992,8 @@ impl Flow {
             uncopied: false,
             undo: Undo::Idle,
             suggest_on_route: true,
+            shortcut_pastes: false,
+            arrow_suggestions: false,
             drawing: false,
             helper_next: None,
             rule_match: None,
@@ -1007,12 +1048,13 @@ impl Flow {
         self.cues.extend(cue);
     }
 
-    /// The pointer came onto the capsule or left it. On it, an Undo
+    /// The pointer came onto the capsule or left it. Moving on it, an Undo
     /// countdown holds (and the router holds a rule's send with it).
     pub(crate) fn hover(&mut self, on: bool, now: f64) -> Vec<Action> {
         self.hovered = on;
         if !on {
             self.aimed = false;
+            self.touched = false;
             self.hold_floor = self.hold_floor.max(now + CHIPS_LINGER_S);
         }
         if let (
@@ -1046,14 +1088,15 @@ impl Flow {
         }
     }
 
-    /// Holds the Undo countdown while the pointer is on the capsule, one
-    /// that starts under it too, and lets it go on with what it had left
+    /// Holds the Undo countdown while the pointer is on the capsule and
+    /// has moved there (one that starts under a resting pointer runs until
+    /// it moves), and lets it go on with what it had left
     /// (at least [`RESUME_LEFT_S`]) once the pointer leaves. The router
     /// holds a rule's send alongside ([`Action::Hold`]); a pick went
     /// already, so only its Undo waits.
     fn hold_countdown(&mut self, now: f64) -> Vec<Action> {
         let end = self.countdown(now);
-        match (self.hovered, end, self.pause) {
+        match (self.hovered && self.touched, end, self.pause) {
             (true, Some(end), Some(pause)) if pause.end == end => Vec::new(),
             (true, Some(end), old) => {
                 let router = matches!(self.phase, Phase::Routed(_));
@@ -1093,12 +1136,18 @@ impl Flow {
         }
     }
 
-    /// The pointer moved on the capsule. True when that changes the keys
-    /// it takes.
-    pub(crate) fn pointer_moved(&mut self) -> bool {
-        let before = self.keys();
+    /// The pointer moved on the capsule: it may change the keys the
+    /// capsule takes, and it holds a countdown under it.
+    pub(crate) fn pointer_moved(&mut self, now: f64) -> Moved {
+        let (keys, pause) = (self.keys(), self.pause);
         self.aimed = self.hovered;
-        self.keys() != before
+        self.touched = self.hovered;
+        let actions = self.hold_countdown(now);
+        Moved {
+            keys: self.keys() != keys,
+            held: self.pause != pause,
+            actions,
+        }
     }
 
     /// The pointer moved on the open list's `row` (`on`), or left it. The
@@ -1130,6 +1179,9 @@ impl Flow {
     }
 
     pub(crate) fn input(&mut self, input: Input, now: f64) -> Vec<Action> {
+        if input == Input::Record && self.shortcut_pastes_now() {
+            return self.click(super::surface::Id::Paste, now);
+        }
         let input = match input {
             Input::Written { bundle, routing } => {
                 self.written = Some((bundle, routing));
@@ -1148,6 +1200,11 @@ impl Flow {
             Input::Stage(_) | Input::Routed(_) | Input::Refined(_) | Input::Undone(_)
         ) {
             self.aimed = false;
+        }
+        // A new stage or answer is a new countdown under a resting pointer:
+        // it holds only once the pointer moves.
+        if matches!(input, Input::Stage(_) | Input::Routed(_)) {
+            self.touched = false;
         }
         let before = self.phase.clone();
         let pointed = self.pointed();
@@ -1207,45 +1264,6 @@ impl Flow {
             Phase::Routed(_) | Phase::Sent(_) | Phase::TakenBack { .. }
         ) {
             self.undo = Undo::Idle;
-        }
-    }
-
-    /// The keys the capsule takes from Hex's tap: the picker's, an open
-    /// list's (Escape only in a list Kit opened or the picker). Closed or
-    /// routed with nothing open, it takes none.
-    pub(crate) fn keys(&self) -> Option<crate::capture_host::CapsuleKeys> {
-        use crate::capture_host::CapsuleKeys;
-        match &self.phase {
-            Phase::Hidden | Phase::Dismissed | Phase::Kept { .. } => None,
-            Phase::Selecting(_) => Some(CapsuleKeys::Picker),
-            // Nothing to list; ✕ dismisses, or it
-            // leaves by itself.
-            Phase::TakenBack { .. } => None,
-            Phase::Routed(Routed {
-                open: Some(open), ..
-            }) => Some(if open.typing {
-                CapsuleKeys::List
-            } else {
-                CapsuleKeys::Suggest {
-                    cycle: tuning::get().flow == CapsuleFlow::Toast,
-                    search: self.aimed,
-                }
-            }),
-            Phase::Routed(Routed {
-                route: Route::Unreachable { .. },
-                ..
-            }) => None,
-            // While the `Always…` configurator is open, listen for clicks away
-            // without taking keys from the app in front.
-            Phase::Sent(Sent {
-                always: Some(_), ..
-            }) => Some(CapsuleKeys::Suggest {
-                cycle: false,
-                search: false,
-            }),
-            // Never Escape here: it goes to the app in front, and a send is
-            // taken back only by clicking Undo.
-            _ => None,
         }
     }
 
@@ -1551,77 +1569,6 @@ mod tests {
         }
     }
 
-    /// The toast offers one guess at a time: ⇥ moves on, ⏎ (or a click
-    /// on the line) sends the one it shows.
-    #[test]
-    fn the_toast_cycles_its_guesses_and_return_sends_the_one_shown() {
-        use crate::capture_host::CapsuleKeys;
-        tuning::with_flow(CapsuleFlow::Toast, || {
-            let mut flow = Flow::new();
-            flow.input(Input::Stage(Stage::Done), 0.0);
-            flow.input(Input::Routed(guess()), 0.0);
-            let shown = done(&flow, 0.1);
-            assert_eq!(shown.text, "Send to SEER");
-            assert_eq!(shown.why.as_deref(), Some("⏎"));
-            assert!(shown.cycle && shown.sends && shown.open.is_none());
-            assert_eq!(
-                flow.keys(),
-                Some(CapsuleKeys::Suggest {
-                    cycle: true,
-                    search: false
-                })
-            );
-            flow.input(Input::Cycle(1), 0.5);
-            assert_eq!(done(&flow, 0.5).text, "Send to HEX");
-            flow.input(Input::Cycle(-1), 0.6);
-            flow.input(Input::Cycle(-1), 0.7);
-            assert_eq!(
-                done(&flow, 0.7).text,
-                "Send to HOME",
-                "round past the first"
-            );
-            flow.input(Input::Cycle(1), 0.8);
-            let sent = flow.input(Input::Send { always: false }, 1.0);
-            assert_eq!(
-                sent,
-                [Action::Send {
-                    to: "SEER".into(),
-                    always: None
-                }]
-            );
-        });
-    }
-
-    /// The menu-bar flow's guesses are chips for a moment, then the capsule
-    /// goes.
-    #[test]
-    fn the_menu_bar_hint_is_brief_and_its_chips_send() {
-        tuning::with_flow(CapsuleFlow::MenuBar, || {
-            let mut flow = Flow::new();
-            flow.input(Input::Stage(Stage::Done), 0.0);
-            flow.input(Input::Routed(guess()), 0.0);
-            let shown = done(&flow, 0.1);
-            let names: Vec<&str> = shown.picks.iter().map(|(n, _)| n.as_str()).collect();
-            assert_eq!(names, ["SEER", "HEX", "HOME"]);
-            assert!(shown.open.is_none());
-            flow.tick(MENU_HINT_S + 0.1);
-            assert_eq!(flow.pres(MENU_HINT_S + 0.1), Pres::Hidden);
-            assert_eq!(flow.keys(), None, "no key is Hex's once it's gone");
-
-            let mut flow = Flow::new();
-            flow.input(Input::Stage(Stage::Done), 0.0);
-            flow.input(Input::Routed(guess()), 0.0);
-            let sent = flow.click(super::super::surface::Id::Pick(1), 1.0);
-            assert_eq!(
-                sent,
-                [Action::Send {
-                    to: "HEX".into(),
-                    always: None
-                }]
-            );
-        });
-    }
-
     #[test]
     fn paste_only_hands_off_the_shown_written_annotation_once() {
         use super::super::surface::Id;
@@ -1665,7 +1612,7 @@ mod tests {
         let mut flow = Flow::new();
         flow.input(Input::Stage(Stage::Recording), 0.0);
         assert_eq!(flow.keys(), None);
-        flow.input(Input::Chips, 0.5);
+        flow.click(super::super::surface::Id::Source, 0.5);
         flow.click(super::super::surface::Id::Mode(Mode::Window), 1.0);
         assert_eq!(flow.keys(), Some(CapsuleKeys::Picker));
 
@@ -1723,7 +1670,7 @@ mod tests {
         assert_eq!(flow.pres(1.0), Pres::Hidden);
 
         flow.input(Input::Stage(Stage::Recording), 2.0);
-        flow.input(Input::Chips, 2.1);
+        flow.click(super::super::surface::Id::Source, 2.1);
         flow.click(super::super::surface::Id::Mode(Mode::Area), 2.5);
         flow.input(Input::Gone, 2.6);
         assert!(matches!(flow.pres(2.6), Pres::Selecting { .. }));
@@ -1742,7 +1689,7 @@ mod tests {
                 pen: Pen::Off,
             }
         );
-        flow.input(Input::Chips, 1.0);
+        flow.click(super::super::surface::Id::Source, 1.0);
         assert_eq!(
             flow.pres(1.0),
             Pres::Recording {
@@ -1801,7 +1748,7 @@ mod tests {
     fn chips_fold_once_seen_when_work_starts_but_never_under_the_pointer() {
         let mut flow = Flow::new();
         flow.input(Input::Stage(Stage::Recording), 0.0);
-        flow.input(Input::Chips, 0.0);
+        flow.click(super::super::surface::Id::Source, 0.0);
         flow.input(Input::Worked, 0.2);
         assert!(!flow.tick(0.5), "seen for CHIPS_MIN_S first");
         assert!(flow.tick(CHIPS_MIN_S));
@@ -1815,7 +1762,7 @@ mod tests {
             }
         );
 
-        flow.input(Input::Chips, 2.0);
+        flow.click(super::super::surface::Id::Source, 2.0);
         flow.hover(true, 3.0);
         assert_eq!(flow.next_due(5.0), None);
         assert!(!flow.tick(2.0 + tuning::get().chips_open_s + 1.0));
@@ -1838,7 +1785,7 @@ mod tests {
         use super::super::surface::Id;
         let mut flow = Flow::new();
         flow.input(Input::Stage(Stage::Recording), 0.0);
-        flow.input(Input::Chips, 0.0);
+        flow.click(super::super::surface::Id::Source, 0.0);
         flow.click(Id::Mode(Mode::Window), 0.2);
         flow.click(Id::Mode(Mode::Screen), 0.3);
         assert_eq!(
@@ -1852,7 +1799,7 @@ mod tests {
         );
         let mut flow = Flow::new();
         flow.input(Input::Stage(Stage::Recording), 0.0);
-        flow.input(Input::Chips, 0.0);
+        flow.click(super::super::surface::Id::Source, 0.0);
         assert_eq!(
             flow.click(super::super::surface::Id::Mode(Mode::Window), 0.5),
             [Action::Discard]
@@ -1877,7 +1824,7 @@ mod tests {
         assert_eq!(done(&flow, 10.0).lead, Lead::Check);
         assert_eq!(done(&flow, 10.0).ask, None, "Undo, as a pick has");
         assert_eq!(done(&flow, 15.0).ask, None, "nothing after the window");
-        // Subtle muted provenance names why it auto-sends ("Rule" or "Jev");
+        // Subtle muted provenance names why it auto-sends ("Rule" or "Smart");
         // the Undo chip's ring drains to the window's end.
         assert_eq!(done(&flow, 10.0).why.as_deref(), Some("Rule"));
         assert!(done(&flow, 10.0).strong_text);
@@ -1946,13 +1893,15 @@ mod tests {
         assert!(done(&flow, 1.1).undo);
     }
 
-    /// The pointer on the capsule holds Undo's countdown (the router holds
-    /// a rule's send with it); leaving lets it go on with what it had left.
+    /// The pointer moving onto the capsule holds Undo's countdown (the
+    /// router holds a rule's send with it); leaving lets it go on with what
+    /// it had left.
     #[test]
     fn hover_holds_the_undo_countdown_and_leaving_resumes_it() {
         let mut flow = Flow::new();
         flow.input(Input::Routed(rule()), 10.0);
-        assert_eq!(flow.hover(true, 11.5), [Action::Hold(true)]);
+        assert!(flow.hover(true, 11.5).is_empty(), "not until it moves");
+        assert_eq!(flow.pointer_moved(11.5).actions, [Action::Hold(true)]);
         for t in [12.0, 15.0, 30.0] {
             let held = done(&flow, t);
             assert!(held.undo, "Undo never runs out under the pointer");
@@ -1978,24 +1927,64 @@ mod tests {
         flow.input(Input::OpenList, 0.5);
         flow.input(Input::SendRow(0), 1.0);
         assert!(flow.hover(true, 1.0 + undo_s() - 0.5).is_empty(), "it went");
+        let moved = flow.pointer_moved(1.0 + undo_s() - 0.5);
+        assert!(moved.held && moved.actions.is_empty(), "{moved:?}");
         assert!(done(&flow, 20.0).undo);
         assert!(flow.hover(false, 20.0).is_empty());
         assert_eq!(done(&flow, 20.0).countdown, Some(20.0 + RESUME_LEFT_S));
         assert!(done(&flow, 20.0 + RESUME_LEFT_S - 0.01).undo);
         assert!(!done(&flow, 20.0 + RESUME_LEFT_S).undo);
 
-        // One that starts under the pointer holds from the start, and an
-        // Undo while it's held still counts and lets the router go.
+        // An Undo while it's held still counts and lets the router go.
         let mut flow = Flow::new();
-        flow.hover(true, 0.0);
-        assert!(
-            flow.input(Input::Routed(rule()), 1.0)
-                .contains(&Action::Hold(true))
-        );
+        flow.input(Input::Routed(rule()), 1.0);
+        flow.hover(true, 1.0);
+        assert_eq!(flow.pointer_moved(1.0).actions, [Action::Hold(true)]);
         assert_eq!(done(&flow, 9.0).held, Some(send_hold_s()));
         let actions = flow.input(Input::Undo, 9.0);
         assert_eq!(actions.first(), Some(&Action::Undo { to: "SEER".into() }));
         assert!(actions.contains(&Action::Hold(false)), "{actions:?}");
+    }
+
+    /// The pointer that clicked ■ rests on the capsule while it finishes:
+    /// the rule's countdown it turns into still runs and sends on time
+    /// rather than standing still until the pointer leaves. Moving on it is
+    /// what holds the countdown.
+    #[test]
+    fn a_rules_countdown_under_the_pointer_that_stopped_it_runs() {
+        use super::super::surface::Id;
+        let mut flow = Flow::new();
+        flow.input(Input::Stage(Stage::Recording), 0.0);
+        flow.hover(true, 280.0);
+        flow.pointer_moved(280.0);
+        assert_eq!(flow.click(Id::Finish, 281.5), [Action::Finish]);
+        flow.input(Input::Stage(Stage::Stopping), 281.5);
+        flow.input(Input::Stage(Stage::Transcribing), 281.5);
+        flow.input(
+            Input::Written {
+                bundle: "long.scrawl".into(),
+                routing: true,
+            },
+            283.8,
+        );
+        let actions = flow.input(Input::Routed(rule()), 283.8);
+        assert!(!actions.contains(&Action::Hold(true)), "{actions:?}");
+        let end = 283.8 + send_hold_s();
+        let counting = done(&flow, 285.0);
+        assert!(counting.undo);
+        assert_eq!(counting.countdown, Some(end));
+        assert_eq!(counting.held, None, "the ring drains");
+        assert_eq!(flow.next_due(285.0), Some(end));
+
+        // Moving on it holds the rest, and the router's send with it.
+        let moved = flow.pointer_moved(285.0);
+        assert_eq!(moved.actions, [Action::Hold(true)]);
+        assert!(moved.held);
+        assert_eq!(done(&flow, 290.0).held, Some(end - 285.0));
+        assert!(
+            flow.pointer_moved(286.0) == Moved::default(),
+            "already held"
+        );
     }
 
     /// The pointer on a finished capsule holds it; leaving gives it a moment.
@@ -2033,6 +2022,7 @@ mod tests {
     fn flow_keys_after_send() -> Option<crate::capture_host::CapsuleKeys> {
         let mut flow = Flow::new();
         flow.input(Input::Routed(guess()), 0.0);
+        flow.input(Input::OpenList, 0.5);
         flow.input(Input::SendRow(0), 1.0);
         flow.keys()
     }
@@ -2210,7 +2200,14 @@ mod tests {
         let closed = done(&flow, 2.0);
         assert_eq!(closed.text, "Taken back");
         assert_eq!(closed.ask.as_deref(), Some("Send to…"));
-        assert_eq!(flow.keys(), None);
+        assert_eq!(
+            flow.keys(),
+            Some(crate::capture_host::CapsuleKeys::Suggest {
+                cycle: false,
+                search: false,
+            }),
+            "folded capsule releases Escape while keeping the shortcut for search"
+        );
         assert_eq!(flow.next_due(2.0), Some(2.0 + hold));
         assert!(!flow.tick(2.0 + hold - 0.1));
         flow.input(Input::OpenList, 2.5);
@@ -2623,7 +2620,14 @@ mod tests {
         assert_eq!(flow.keys(), Some(CapsuleKeys::List));
         flow.hover(false, 0.65);
         assert!(flow.input(Input::ClickAway, 0.7).is_empty());
-        assert_eq!(flow.keys(), None, "back to the compact capsule");
+        assert_eq!(
+            flow.keys(),
+            Some(CapsuleKeys::Suggest {
+                cycle: false,
+                search: false,
+            }),
+            "back to the compact capsule, keeping the shortcut for search"
+        );
         assert!(matches!(flow.pres(0.8), Pres::Done(_)));
         flow.input(Input::ClickAway, 0.9);
         assert!(matches!(flow.pres(0.9), Pres::Done(_)), "the chips stay");
@@ -2693,7 +2697,7 @@ mod tests {
         use super::super::surface::Id;
         let mut flow = Flow::new();
         flow.input(Input::Stage(Stage::Recording), 0.0);
-        flow.input(Input::Chips, 0.0);
+        flow.click(super::super::surface::Id::Source, 0.0);
         assert_eq!(
             flow.pres(0.1),
             Pres::Recording {
@@ -2715,7 +2719,7 @@ mod tests {
         );
 
         flow.input(Input::Phone(true), 1.0);
-        flow.input(Input::Chips, 1.0);
+        flow.click(super::super::surface::Id::Source, 1.0);
         assert_eq!(
             flow.pres(1.1),
             Pres::Recording {
@@ -2741,7 +2745,7 @@ mod tests {
 
         // Unplugged while the picker is on it: back to Screen.
         flow.input(Input::Stage(Stage::Recording), 1.8);
-        flow.input(Input::Chips, 1.8);
+        flow.click(super::super::surface::Id::Source, 1.8);
         flow.click(Id::Mode(Mode::Window), 1.9);
         flow.click(Id::Mode(Mode::Iphone), 2.0);
         flow.input(Input::Phone(false), 2.5);
@@ -2769,7 +2773,7 @@ mod tests {
         let open = done(&flow, 1.0);
         let (query, list) = open.open.expect("open");
         assert_eq!(query.text, "");
-        assert_eq!(list.selected_dest().unwrap().name, "SEER");
+        assert_eq!(list.rows().nth(list.selected).unwrap().name, "SEER");
         assert_eq!(list.footer, Footer::Search { remember: true });
         assert_eq!(list.title, "All sessions");
         assert!(open.ask.is_none(), "the field takes the chips' place");
@@ -2868,7 +2872,10 @@ mod tests {
         flow.input(Input::Routed(rule_of_three()), 0.0);
         flow.input(Input::Undo, 0.2);
         flow.hover(true, 0.5);
-        assert!(flow.pointer_moved(), "the pointer on them changes the keys");
+        assert!(
+            flow.pointer_moved(0.5).keys,
+            "the pointer on them changes the keys"
+        );
         assert_eq!(
             flow.keys(),
             Some(CapsuleKeys::Suggest {
@@ -2913,21 +2920,21 @@ mod tests {
         flow.input(Input::Undo, 0.2);
         assert_eq!(flow.keys(), quiet, "the pointer elsewhere");
         assert!(
-            !flow.pointer_moved(),
+            flow.pointer_moved(0.2) == Moved::default(),
             "a move off the capsule changes nothing"
         );
         flow.hover(true, 0.5);
         assert_eq!(flow.keys(), quiet, "opened under a resting pointer");
-        flow.pointer_moved();
+        flow.pointer_moved(0.5);
         assert_ne!(flow.keys(), quiet);
         flow.hover(false, 1.0);
         assert_eq!(flow.keys(), quiet, "the pointer left");
         flow.hover(true, 1.5);
-        flow.pointer_moved();
+        flow.pointer_moved(1.5);
         flow.input(Input::Routed(rule_of_three()), 2.0);
         flow.input(Input::Undo, 2.2);
         assert_eq!(flow.keys(), quiet, "a new answer under a resting pointer");
-        flow.pointer_moved();
+        flow.pointer_moved(2.2);
         assert_ne!(flow.keys(), quiet);
     }
 
@@ -3144,7 +3151,13 @@ mod tests {
         let folded = done(&flow, 1.0);
         assert_eq!(folded.open, None);
         assert_eq!(folded.ask.as_deref(), Some("Send to…"));
-        assert_eq!(flow.keys(), None);
+        assert_eq!(
+            flow.keys(),
+            Some(crate::capture_host::CapsuleKeys::Suggest {
+                cycle: false,
+                search: false,
+            })
+        );
         let mut flow = Flow::new();
         flow.input(Input::Routed(guess()), 0.0);
         flow.tick(tuning::get().done_hold_s);
@@ -3338,7 +3351,7 @@ mod tests {
         flow.input(Input::OpenList, 6.0);
         let (_, list) = done(&flow, 6.0).open.unwrap();
         assert_eq!(
-            list.selected_dest().unwrap().name,
+            list.rows().nth(list.selected).unwrap().name,
             "HOME",
             "a rule opens on the next"
         );
@@ -3493,7 +3506,7 @@ mod tests {
 
         // Never under the pointer, and a moment after it leaves; the
         // chips' ✕ asks too.
-        flow.input(Input::Chips, 9.0);
+        flow.click(super::super::surface::Id::Source, 9.0);
         assert!(flow.click(Id::Close, 10.0).is_empty());
         flow.hover(true, 10.0);
         assert!(!flow.tick(20.0));
@@ -3517,7 +3530,7 @@ mod tests {
         for close in [Input::Escape, Input::Dismiss] {
             let mut flow = Flow::new();
             flow.input(Input::Stage(Stage::Recording), 0.0);
-            flow.input(Input::Chips, 0.5);
+            flow.click(super::super::surface::Id::Source, 0.5);
             flow.click(Id::Mode(Mode::Window), 1.0);
             assert_eq!(flow.keys(), Some(crate::capture_host::CapsuleKeys::Picker));
             if close == Input::Escape {
@@ -3755,7 +3768,7 @@ mod tests {
         let pre = done(&flow, 0.0);
         assert_eq!(pre.text, "Sending to ACME");
         assert!(pre.strong_text);
-        assert_eq!(pre.why.as_deref(), Some("Jev"));
+        assert_eq!(pre.why.as_deref(), Some("Smart"));
         assert!(pre.undo);
 
         flow.input(Input::Settled, 0.5);
@@ -3880,5 +3893,90 @@ mod tests {
         flow.input(Input::NeedsPermission(screen, AskedBy::Capture), 2.0);
         flow.input(Input::Permission(screen, Grant::Ready), 3.0);
         assert_eq!(flow.click(Id::Ask, 4.0), vec![Action::Record(Mode::Screen)]);
+    }
+
+    #[test]
+    fn second_shortcut_on_compact_copied_capsule_opens_session_search() {
+        use crate::capture_host::CapsuleKeys;
+        let mut flow = Flow::new();
+        flow.input(Input::Routed(guess()), 0.0);
+        let compact = done(&flow, 0.0);
+        assert_eq!(compact.text, "Copied");
+        assert!(compact.open.is_none());
+        assert_eq!(
+            flow.keys(),
+            Some(CapsuleKeys::Suggest {
+                cycle: false,
+                search: false,
+            }),
+            "compact Copied capsule claims the capture shortcut for search"
+        );
+        // Second shortcut opens the searchable session list without recording.
+        assert!(flow.input(Input::Record, 0.5).is_empty());
+        let (_, list) = done(&flow, 0.5).open.expect("search list opens");
+        assert_eq!(list.title, "All sessions");
+        assert!(!list.suggesting());
+        assert_eq!(
+            flow.keys(),
+            Some(CapsuleKeys::List),
+            "open search list hands the shortcut back to the listener to record anew"
+        );
+        // Once search is already open, Record does not hijack or mutate it.
+        assert!(flow.input(Input::Record, 0.8).is_empty());
+        assert_eq!(flow.keys(), Some(CapsuleKeys::List));
+    }
+
+    #[test]
+    fn second_shortcut_on_compact_queued_capsule_opens_session_search() {
+        use crate::capture_host::CapsuleKeys;
+        let mut flow = Flow::new();
+        flow.input(Input::Routed(guess()), 0.0);
+        flow.input(
+            Input::Delivered(Delivered::Queued {
+                to: "SEER".into(),
+                why: "OpenCode is offline".into(),
+            }),
+            0.5,
+        );
+        let compact = done(&flow, 0.5);
+        assert_eq!(compact.text, "Queued");
+        assert!(compact.open.is_none());
+        assert_eq!(
+            flow.keys(),
+            Some(CapsuleKeys::Suggest {
+                cycle: false,
+                search: false,
+            }),
+            "compact Queued capsule claims the capture shortcut for search"
+        );
+        assert!(flow.input(Input::Record, 1.0).is_empty());
+        let (_, list) = done(&flow, 1.0).open.expect("search list opens");
+        assert_eq!(list.title, "All sessions");
+        assert!(list.queued);
+        assert_eq!(flow.keys(), Some(CapsuleKeys::List));
+    }
+
+    #[test]
+    fn clipboard_only_and_unreachable_capsules_never_claim_the_shortcut() {
+        let mut clipboard_only = Flow::new();
+        clipboard_only.input(Input::Routed(Route::Nothing { recent: Vec::new() }), 0.0);
+        assert_eq!(clipboard_only.keys(), None);
+        assert!(clipboard_only.input(Input::Record, 0.5).is_empty());
+        assert!(done(&clipboard_only, 0.5).open.is_none());
+
+        let mut no_answer_empty = Flow::new();
+        no_answer_empty.input(Input::Routed(Route::NoAnswer { recent: Vec::new() }), 0.0);
+        assert_eq!(no_answer_empty.keys(), None);
+
+        let mut unreachable = Flow::new();
+        unreachable.input(
+            Input::Routed(Route::Unreachable {
+                why: "OpenCode isn't running".into(),
+            }),
+            0.0,
+        );
+        assert_eq!(unreachable.keys(), None);
+        assert!(unreachable.input(Input::Record, 0.5).is_empty());
+        assert!(done(&unreachable, 0.5).open.is_none());
     }
 }

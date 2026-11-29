@@ -120,21 +120,34 @@ pub(super) const SCENES: &[Scene] = &[
         ui.history = history::HistoryPane::fixture_selection();
         ui.pane = Pane::History;
     }),
-    // Labs › Screenshots' Captures: a shot, a recording with its words, and
-    // an older shot; and before any.
+    // Annotate's Captures tab with Labs › Screenshots on: a shot, a recording
+    // with its words, and an older shot; and before any.
     #[cfg(hex_capture)]
     ("captures", |ui| {
         *ui = portal_fixture();
+        ui.settings.capture.enabled = true;
         ui.settings.labs.screenshots = true;
+        ui.platform.scrawl = Some(platform::ScrawlView::preview());
         ui.captures = captures::CapturesPane::fixture();
-        ui.pane = Pane::Captures;
+        ui.pane = Pane::Annotate;
     }),
     #[cfg(hex_capture)]
     ("captures-empty", |ui| {
         *ui = portal_fixture();
+        ui.settings.capture.enabled = true;
         ui.settings.labs.screenshots = true;
+        ui.platform.scrawl = Some(platform::ScrawlView::preview());
         ui.captures = captures::CapturesPane::fixture_empty();
-        ui.pane = Pane::Captures;
+        ui.pane = Pane::Annotate;
+    }),
+    // Annotate's default Annotations tab (without Labs › Screenshots).
+    #[cfg(hex_capture)]
+    ("mac-annotate", |ui| {
+        *ui = mac_fixture();
+        ui.settings.capture.enabled = true;
+        ui.platform.scrawl = Some(platform::ScrawlView::preview());
+        ui.captures = captures::CapturesPane::fixture();
+        ui.pane = Pane::Annotate;
     }),
     ("history-empty", |ui| {
         *ui = portal_fixture();
@@ -173,13 +186,20 @@ pub(super) const SCENES: &[Scene] = &[
         ));
     }),
     // The Paste Last picker a held Paste Last opens, centred over the
-    // window as it is over the display: a capture, a cancelled dictation,
-    // and the newest dictation selected.
+    // window as it is over the display: the newest row, a capture, selected
+    // with its picture in the preview.
     #[cfg(all(target_os = "macos", hex_capture))]
     ("mac-paste-picker", |ui| {
         *ui = mac_fixture();
         ui.settings.labs.paste_last_picker = true;
-        ui.paste_preview = true;
+        ui.paste_preview = paste_picker::Preview::capture();
+    }),
+    // A dictation selected: its whole text in the preview.
+    #[cfg(all(target_os = "macos", hex_capture))]
+    ("mac-paste-picker-dictation", |ui| {
+        *ui = mac_fixture();
+        ui.settings.labs.paste_last_picker = true;
+        ui.paste_preview = paste_picker::Preview::dictation();
     }),
     #[cfg(all(target_os = "macos", hex_capture))]
     ("mac-history-empty", |ui| {
@@ -706,9 +726,21 @@ pub(super) const SCENES: &[Scene] = &[
         ui.meetings.view = meetings::View::Settings;
         ui.pane = Pane::Meetings;
     }),
+    // Setup before anything is chosen: System audio to allow, Ask each
+    // time, and Calendar to connect.
     ("meetings-off", |ui| {
         *ui = mac_fixture();
         ui.settings.meetings.enabled = false;
+        ui.platform.system_audio = false;
+        ui.pane = Pane::Meetings;
+    }),
+    // Setup with System audio allowed and Calendar connected, its
+    // reminder offered beneath.
+    ("meetings-setup-ready", |ui| {
+        *ui = mac_fixture();
+        ui.settings.meetings.enabled = false;
+        ui.settings.meetings.calendar.connected = true;
+        ui.platform.calendar = platform::CalendarView::preview();
         ui.pane = Pane::Meetings;
     }),
     ("meetings-recording", |ui| {
@@ -777,6 +809,16 @@ pub(super) const SCENES: &[Scene] = &[
     ("meetings-chapters", |ui| {
         *ui = mac_fixture();
         ui.meetings = meetings::MeetingsPane::chapters_fixture();
+        ui.pane = Pane::Meetings;
+    }),
+    ("meetings-audio-off", |ui| {
+        *ui = mac_fixture();
+        ui.platform.system_audio = false;
+        ui.pane = Pane::Meetings;
+    }),
+    ("meetings-off-sidebar", |ui| {
+        *ui = mac_fixture();
+        ui.settings.meetings.enabled = false;
         ui.pane = Pane::Meetings;
     }),
     ("meetings-empty", |ui| {
@@ -1054,6 +1096,7 @@ fn scrawl_fixture(ui: &mut Ui, enabled: bool, adjust: fn(&mut platform::ScrawlVi
     let mut view = platform::ScrawlView::preview();
     adjust(&mut view);
     ui.platform.scrawl = Some(view);
+    ui.captures.view = scrawl::View::Settings;
     ui.pane = Pane::Annotate;
 }
 

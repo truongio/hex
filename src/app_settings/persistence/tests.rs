@@ -107,6 +107,22 @@ fn a_retired_yearly_stats_key_never_returns_to_the_file() {
 }
 
 #[test]
+fn a_retired_playground_switch_loads_cleanly_without_backup() {
+    for raw in [
+        br#"{"labs":{"playground":true}}"#.as_slice(),
+        br#"{"labs":{"playground":false}}"#.as_slice(),
+    ] {
+        let file = SettingsFile::new(raw);
+        let (_, issue) = AppSettings::load_checked_from(&file.path).unwrap();
+        assert!(issue.is_none(), "retired labs.playground must load cleanly");
+        assert!(
+            file.backups().is_empty(),
+            "must not create unreadable backup"
+        );
+    }
+}
+
+#[test]
 fn simultaneous_updates_serialize_the_read_merge_and_write() {
     let file = SettingsFile::new(b"{}");
     let base = AppSettings::load_from(&file.path).unwrap();
@@ -496,6 +512,45 @@ fn an_invalid_dictation_style_choice_resets_only_that_field() {
     assert!(settings.labs.live_text);
     assert_eq!(fs::read(&file.path).unwrap(), original);
     assert!(file.backups().is_empty());
+}
+
+/// Labs › Choose meeting audio's saved source is hand-editable, so a broken
+/// or unknown value keeps every other setting and loads as all computer
+/// audio instead of refusing the file.
+#[test]
+fn an_invalid_meeting_audio_source_choice_loads_all_computer_audio() {
+    let original = br#"{"labs":{"meeting_audio_source":true,"meeting_audio_source_choice":{"app":{"id":7}},"live_text":true}}"#;
+    let file = SettingsFile::new(original);
+    let settings = AppSettings::load_from(&file.path).unwrap();
+    assert!(settings.labs.meeting_audio_source);
+    assert_eq!(
+        settings.labs.meeting_audio_source_choice,
+        crate::meeting::audio_source::SourceChoice::All
+    );
+    assert!(settings.labs.live_text);
+    assert_eq!(fs::read(&file.path).unwrap(), original);
+    assert!(file.backups().is_empty());
+}
+
+/// A saved choice survives a save and load, so the app or output a person
+/// picked is still chosen after a restart.
+#[test]
+fn a_meeting_audio_source_choice_round_trips_through_settings() {
+    let file = SettingsFile::new(b"{}");
+    let mut settings = AppSettings::load_from(&file.path).unwrap();
+    settings.labs.meeting_audio_source = true;
+    settings.labs.meeting_audio_source_choice =
+        crate::meeting::audio_source::SourceChoice::Output {
+            id: "alsa_output.pci-0000_00_1f.3.analog-stereo".into(),
+            name: "Built-in Audio".into(),
+        };
+    settings.write_to(&file.path).unwrap();
+    let reloaded = AppSettings::load_from(&file.path).unwrap();
+    assert_eq!(
+        reloaded.labs.meeting_audio_source_choice,
+        settings.labs.meeting_audio_source_choice
+    );
+    assert!(reloaded.labs.meeting_audio_source);
 }
 
 #[test]

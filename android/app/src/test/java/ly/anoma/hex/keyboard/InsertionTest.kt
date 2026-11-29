@@ -1,6 +1,7 @@
 package ly.anoma.hex.keyboard
 
 import java.net.ServerSocket
+import java.util.Locale
 import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,7 +23,9 @@ import ly.anoma.hex.speech.SpokenPunctuation
 import ly.anoma.hex.speech.SpokenText
 import ly.anoma.hex.speech.SpeechOptions
 import ly.anoma.hex.speech.Style
+import ly.anoma.hex.speech.swipeUnreadableIn
 import ly.anoma.hex.speech.typingLayout
+import ly.anoma.hex.speech.phoneLanguage
 import ly.anoma.hex.speech.SpeechEdges
 import ly.anoma.hex.speech.speechSpan
 
@@ -212,6 +215,16 @@ class InsertionTest {
         for (n in listOf(-1, -2, -3, -4, -5, -9, 1)) slide.moveTo(n)
         assertEquals(listOf(7, 6, 2, 1, 0, 8), moves)
     }
+    @Test fun aHeldDeleteTakesWordsFasterTheLongerItIsHeld() {
+        // Labs › Keyboard › Delete words when held: 500, 400, 320, 256… ms, never under 90 ms.
+        val gaps = generateSequence(HeldDeleteWords.FIRST_GAP.toLong()) { HeldDeleteWords.next(it) }.take(12).toList()
+        assertEquals(listOf(500L, 400L, 320L, 256L, 205L, 164L, 131L, 105L, 90L, 90L), gaps.take(10))
+        assertEquals(90L, gaps.last())
+        // Its sliders (#3032): no acceleration keeps the initial delay; the most halves each gap, still never under 90.
+        assertEquals(listOf(800L, 800L, 800L), generateSequence(800L) { HeldDeleteWords.next(it, 0) }.take(3).toList())
+        assertEquals(listOf(1000L, 500L, 250L, 125L, 90L), generateSequence(1000L) { HeldDeleteWords.next(it, 50) }.take(5).toList())
+        assertEquals(50, HeldDeleteWords.clampSpeedup(90)); assertEquals(200, HeldDeleteWords.clampDelay(10))
+    }
     @Test fun aDeleteSlideSelectsWholeWordsWithTheirSpaces() {
         assertEquals(listOf(4, 9, 14), DeleteSlide.wordLengths("far away from home").take(3))
         assertEquals(listOf(7, 14), DeleteSlide.wordLengths("Hello, world. ").toList())
@@ -371,6 +384,22 @@ class InsertionTest {
         shift.auto(true); assertEquals(true, shift.uppercase)
         shift.typed(); assertEquals(false, shift.uppercase)
     }
+    @Test fun aClosingQuoteTakesTheSpaceOnlyWhileAQuoteIsOpen() {
+        assertEquals(true, SpaceRules.closingQuoteTakesSpace("she said \"see you soon "))
+        assertEquals(true, SpaceRules.closingQuoteTakesSpace("she said “see you soon "))
+        assertEquals(true, SpaceRules.closingQuoteTakesSpace("\"a\" and “b, "))
+        // No quote open: an opening quote keeps its space.
+        assertEquals(false, SpaceRules.closingQuoteTakesSpace("she said "))
+        assertEquals(false, SpaceRules.closingQuoteTakesSpace("\"hi\" she said "))
+        assertEquals(false, SpaceRules.closingQuoteTakesSpace("“hi” she said "))
+        // Only this paragraph counts.
+        assertEquals(false, SpaceRules.closingQuoteTakesSpace("\"open\nnext line "))
+        // Only one space after a word, never right after the quote that opened.
+        assertEquals(false, SpaceRules.closingQuoteTakesSpace("\"soon  "))
+        assertEquals(false, SpaceRules.closingQuoteTakesSpace("say \" "))
+        assertEquals(false, SpaceRules.closingQuoteTakesSpace("\"soon"))
+        assertEquals(false, SpaceRules.closingQuoteTakesSpace(" "))
+    }
     @Test fun spacesAndMarksFollowGboard() {
         assertEquals(true, SpaceRules.periodFits("Hi "))
         assertEquals(true, SpaceRules.periodFits("at 5 "))
@@ -392,6 +421,17 @@ class InsertionTest {
         assertEquals(true, SpaceRules.takesPickedSpace('-', url = true))
         assertEquals(false, SpaceRules.takesPickedSpace('(', url = true))
         assertEquals(false, SpaceRules.takesPickedSpace('w', url = true))
+        // Labs › Keyboard › Space after punctuation (#3000): a clause mark puts the space back after itself ("here, "),
+        // except in a URL field, which keeps joining ("github.").
+        for (mark in ",.!?;:)") {
+            assertEquals("$mark", true, SpaceRules.movesPickedSpace(mark, url = false))
+            assertEquals("$mark", false, SpaceRules.movesPickedSpace(mark, url = true))
+        }
+        assertEquals(false, SpaceRules.movesPickedSpace('/', url = false))
+        assertEquals(false, SpaceRules.movesPickedSpace('-', url = false))
+        // Its space never makes a double-space period: a mark, not a letter or digit, is before it.
+        assertEquals(false, SpaceRules.periodFits("here, "))
+        assertEquals(false, SpaceRules.periodFits("here) "))
     }
     // iOS CleanupTaggerTests' English examples and its hand-written set, met with rules (no tagger).
     @Test fun englishCleanupRulesMeetTheTaggersExamples() {
@@ -442,6 +482,19 @@ class InsertionTest {
         assertEquals(DictationLanguage.Swedish, DictationLanguage.automatic(null, listOf("ja", "sv", "en")))
         assertEquals(DictationLanguage.English, DictationLanguage.automatic(null, listOf("ja")))
     }
+    @Test fun automaticListensForTheKeyboardsAndThePhonesLanguages() {
+        // The keyboard's language first, then the phone's other languages Hex dictates, then the last one picked by hand.
+        assertEquals(listOf(DictationLanguage.English, DictationLanguage.Swedish),
+            DictationLanguage.candidates(DictationLanguage.English, listOf("en", "sv"), null))
+        assertEquals(listOf(DictationLanguage.Swedish, DictationLanguage.English),
+            DictationLanguage.candidates(DictationLanguage.Swedish, listOf("en", "sv"), null))
+        assertEquals(listOf(DictationLanguage.English, DictationLanguage.Swedish),
+            DictationLanguage.candidates(DictationLanguage.English, listOf("ja"), DictationLanguage.Swedish))
+        // Languages Hex doesn't dictate never count.
+        assertEquals(listOf(DictationLanguage.English), DictationLanguage.candidates(DictationLanguage.English, listOf("en", "zh", "da"), null))
+        assertEquals(listOf(DictationLanguage.English),
+            DictationLanguage.candidates(DictationLanguage.English, listOf("en"), DictationLanguage.English))
+    }
     @Test fun whisperHearsTheSpeechAndAMarginNotTheQuietAround() {
         val second = 16_000
         // A tap, 3 s of speech from 1 s, then quiet to the 60 s limit: 0.3 s before it to 0.5 s after it.
@@ -479,6 +532,20 @@ class InsertionTest {
         roll.down("shift"); down("g"); up("g"); up("shift") // shift acts as it goes down; it types nothing
         down("h"); roll.down("shift"); up("h")              // h held, shift down: h types first
         assertEquals("asd fgh", typed.toString())
+    }
+    @Test fun keyboardHeightIsGboardsStepsAndNormalUntilChosen() {
+        assertEquals(KeyboardHeight.Normal, KeyboardHeight.of(null))
+        assertEquals(KeyboardHeight.Normal, KeyboardHeight.of("huge"))
+        for (step in KeyboardHeight.entries) assertEquals(step, KeyboardHeight.of(step.key))
+        val shares = KeyboardHeight.entries.map { it.share }
+        assertEquals(shares.sorted(), shares)
+        assertEquals(1f, KeyboardHeight.Normal.share)
+        assertEquals(7, KeyboardHeight.entries.size)
+        // Inside Gboard's Resize (0.69 to 1.62 of the step); only the keys change, the gap between rows stays.
+        assertTrue(shares.first() >= 0.69f && shares.last() <= 1.62f)
+        val rows = KeyRows.of(375f, landscape = false)
+        for (step in KeyboardHeight.entries) assertEquals(rows.gap, step.of(rows).gap, 0.001f)
+        assertEquals(rows, KeyboardHeight.Normal.of(rows))
     }
     @Test fun heldKeysOfferGboardsOptions() {
         assertEquals(listOf("3", "e", "è", "é"), LetterFeedback.holds('e', "en", KeyboardLetters.digit(0, 2)).take(4))
@@ -701,5 +768,55 @@ class InsertionTest {
         assertFalse(SwipeText.takesBack("Hello worl", "Hello world", "world", letterByLetter = false))
         assertFalse(SwipeText.takesBack("Hello world", null, "world", letterByLetter = false))
         assertFalse(SwipeText.takesBack("Hello world!", "Hello world!", "world", letterByLetter = false))
+    }
+    @Test fun aDictationGoesOnlyIntoTheFieldItWasSpokenIn() {
+        val field = DictationField()
+        field.started()
+        val spoken = field.current
+        // The app hid the keyboard: no start came, the field is still current and connected, so the text goes in,
+        // shown or not.
+        assertTrue(field.takes(spoken, connected = true, secure = false))
+        assertFalse(field.takes(spoken, connected = false, secure = false))
+    }
+    @Test fun aDictationNeverReachesAnotherFieldAppOrPasswordField() {
+        val field = DictationField()
+        field.started()
+        val spoken = field.current
+        // Any start is another field: focus moving in a native app, another app, and a restart, which is how Chrome, a
+        // WebView or a Compose screen moves between its inputs (measured: same package, field ID -1 and EditorInfo for
+        // two web inputs, restarting = true).
+        field.started()
+        assertFalse(field.takes(spoken, connected = true, secure = false))
+        // A password field never takes a dictation, even its own.
+        assertFalse(field.takes(field.current, connected = true, secure = true))
+    }
+    @Test fun aDictationWhoseFieldIsGoneIsDropped() {
+        val field = DictationField()
+        field.started()
+        val spoken = field.current
+        field.finished()
+        assertFalse(field.takes(spoken, connected = true, secure = false))
+        field.started()
+        assertFalse(field.takes(spoken, connected = true, secure = false))
+    }
+    @Test fun aHoldCutShortByTheKeyboardHidingFinishes() {
+        assertTrue(DictationField.cancelledHoldFinishes(keyboardShown = false))
+        // A cancel with the keyboard still up discards the hold's dictation, as before.
+        assertFalse(DictationField.cancelledHoldFinishes(keyboardShown = true))
+    }
+    @Test fun aDictationWhoseFieldWentIsOfferedOnlyInTheSameApp() {
+        val field = DictationField()
+        field.started(app = "ai.x.grok")
+        val spoken = field.current
+        field.finished()
+        field.started(app = "ai.x.grok")
+        assertEquals("ai.x.grok", field.appOf(spoken))
+        assertTrue(DictationField.offersKept(field.appOf(spoken), "ai.x.grok", secure = false))
+        // Never in another app, a password field, or for a field Hex no longer remembers.
+        assertFalse(DictationField.offersKept(field.appOf(spoken), "com.bank", secure = false))
+        assertFalse(DictationField.offersKept(field.appOf(spoken), "ai.x.grok", secure = true))
+        repeat(10) { field.started(app = "chat") }
+        assertNull(field.appOf(spoken))
+        assertFalse(DictationField.offersKept(null, "chat", secure = false))
     }
 }

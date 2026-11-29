@@ -363,6 +363,9 @@ pub fn run(
         timestamp_ms: now_ms(),
     })?;
     emit_state(&mut events, VoiceState::Listening, &device_label)?;
+    // Labs › Clean up what I say v2: warm the ONNX model as Hex starts so the
+    // first dictation finds it loaded.
+    crate::dictation::cleanup::prepare();
     println!(
         "Hex is ready on {}. Hold {} to dictate, release to paste; Ctrl-C stops.",
         device_label, hotkey_label
@@ -598,9 +601,11 @@ pub fn run(
                         Finish::Discard => service.complete(id, Err("capture-discarded".into())),
                         Finish::Transcribe(mut clip) => {
                             service.transcribing(id, clip.duration_ms());
-                            match engine
-                                .finish(clip.take_stream(), clip.into_transcription_samples())
-                            {
+                            match engine.finish(
+                                clip.take_stream(),
+                                clip.take_pause_chunks(),
+                                clip.into_transcription_samples(),
+                            ) {
                                 Ok(transcript) => {
                                     let results = service_results.clone();
                                     thread::spawn(move || {
@@ -656,14 +661,8 @@ pub fn run(
                 // dictation` neither start nor end anything.
                 HotkeyAction::Start | HotkeyAction::Finish | HotkeyAction::Cancel
                     if service.is_active() => {}
-                // Annotate records the narration itself: while it records,
-                // dictation starts nothing, unless Labs › Dictate while
-                // annotating lets it dictate as usual.
-                HotkeyAction::Start
-                    if !crate::labs::dictate_while_annotating()
-                        && capture_host
-                            .as_mut()
-                            .is_some_and(|host| host.recording_since(&timeline).is_some()) => {}
+                // An Annotate capture never takes the shortcut: it dictates
+                // as usual while the capture records.
                 // One key: a tap starts and stops; held while recording, it
                 // draws until it comes up.
                 HotkeyAction::Capture => {
@@ -685,6 +684,9 @@ pub fn run(
                     // The window in front now, where a paste returns if the
                     // desktop or a taskbar is in front when it is sent.
                     let return_to = crate::windows::paste::CaptureWindow::read();
+                    // Labs › Clean up what I say v2: load the ONNX model behind
+                    // the person talking when the lab is on.
+                    crate::dictation::cleanup::prepare();
                     if deliberate {
                         hotkey.command_capture(Some(flavour));
                     }

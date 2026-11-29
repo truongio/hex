@@ -40,6 +40,11 @@ internal object ContextWords {
     /** Whether [language] has words its context decides. */
     fun decides(language: String) = language in groups
 
+    /** Whether [typed], a word typed with an accent held for it, stays as typed whatever follows it:
+     * in Portuguese, where "é" and "à" are among the commonest words, a held accent is the typist's
+     * choice. French and Italian still let the next word revise one ("il à faim" -> "il a faim"). */
+    fun keepsTypedAccent(language: String, typed: String) = language == "pt" && fold(typed) != typed
+
     private fun cost(model: TypingModel, word: String, previous: String?, next: String?, startsSentence: Boolean): Double {
         val expanded = if (model.language == "en") expansions[word.lowercase()] else null
         var best = Double.POSITIVE_INFINITY

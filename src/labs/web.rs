@@ -19,7 +19,10 @@ impl Feature {
                     | Self::CopyCaptureZip
                     | Self::AnnotateAgentTools
                     | Self::AnnotateAgentInstall
-                    | Self::DictateWhileAnnotating
+                    | Self::AnnotateShortcutPastes
+                    | Self::AnnotateLastSession
+                    | Self::AnnotateRepeatSend
+                    | Self::AnnotateArrowSuggestions
             )
     }
 
@@ -122,7 +125,6 @@ mod tests {
     fn the_website_leaves_out_developer_and_capture_build_labs() {
         assert!(Feature::YoloMode.on_the_web());
         for feature in [
-            Feature::Playground,
             Feature::VoiceFilter,
             Feature::Screenshots,
             Feature::AnnotateReplay,
@@ -130,6 +132,10 @@ mod tests {
             Feature::CopyCaptureZip,
             Feature::AnnotateAgentTools,
             Feature::AnnotateAgentInstall,
+            Feature::AnnotateShortcutPastes,
+            Feature::AnnotateLastSession,
+            Feature::AnnotateRepeatSend,
+            Feature::AnnotateArrowSuggestions,
         ] {
             assert!(!feature.on_the_web(), "{}", feature.name());
         }

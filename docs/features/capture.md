@@ -1,9 +1,8 @@
 # Annotate (macOS, Linux, and Windows)
 
 Annotate is Scrawl's capture engine hosted inside Hex (code and settings keep
-the name `capture`), steps 3 to 5 of
-[the plan](../plans/capture-in-hex.md). It runs the real
-`scrawl-capture` crate, imported into `crates/capture`: it records the active
+the name `capture`), running the `scrawl-capture` crate (`crates/capture`) with
+`SharedResources::none()` (no separate ingest server or global shortcut tap): it records the active
 display with ScreenCaptureKit, on Linux the screen-cast portal and
 PipeWire (`capture.linux`), on Windows Windows.Graphics.Capture
 (`capture.windows`), (or a cabled iPhone through `scrawl-helper`'s
@@ -11,7 +10,7 @@ mirror) and narration from Hex's microphone, takes ink and clicks (Shift on
 macOS and Windows, or the Annotate key held or the pen), transcribes the
 narration with word timestamps on Hex's loaded model (a model that gives
 none, GigaAM v3 say, has its text spread over the recording as estimated
-times), writes a Scrawl bundle into Scrawl's captures folder, copies it to
+times), writes a [Hex Annotation](../hex-annotation.md) under Hex's application data (or the chosen folder), copies it to
 the clipboard, and sends it to an OpenCode session with Scrawl's router
 (`crates/router`), run in Hex's process. Settings › Annotate (under Labs in
 the sidebar) holds its settings. Scrawl's capsule (switch chips, the
@@ -19,6 +18,15 @@ on-screen picker, route chips) and its ink and laser overlay are Rune
 overlays. A capture's `summary.md` and the text pasted into an agent start
 with `[hex-annotate <clock> · <target> · <folder>]`; older captures say
 `[scrawl …]`.
+
+On macOS, the screenshot sampler drains native temporary objects after every
+tick (including filter refreshes and skipped shots), and separately at setup
+and stop. Window/cursor polling, frontmost-app queries, HID polling, and each
+Accessibility lookup also drain their own autorelease pools. The macOS unit
+test `the_prober_drains_autoreleased_objects_between_lookups` checks that an
+autoreleased object's weak reference clears before the next worker job, without
+screen or Accessibility permissions. A multi-minute live-recording memory soak
+is still needed to verify the reported OOM end to end.
 
 ```ts
 Turn it on                               // capture.gate
@@ -56,11 +64,14 @@ Draw                                     // capture.draw (capture_host::drawing)
 ├── Esc while drawing -> stops drawing, never the recording (recognition.rs
 │   on macOS; the Escape grab on X11 (Wayland binds no Escape); the keyboard
 │   hook on Windows, when no dictation records; and the overlay's own key
-│   handler where it gets the keyboard)
+│   handler where it gets the keyboard, never on Windows or XWayland)
 ├── macOS and Windows -> Shift held alone still draws, as in Scrawl
 ├── While drawing -> the ink overlay takes the pointer with a pen cursor, so
 │   clicks never reach the app; the capsule stays clickable above it (macOS:
-│   its level; Linux: the overlay leaves a hole over the capsule's pill).
+│   its level; Linux: the overlay leaves a hole over the capsule's pill;
+│   Windows: its level, kept because the overlay never asks for the keyboard,
+│   whose activation raised it over the capsule and ate the pen's second
+│   click, #2955).
 │   Every move draws ink; there are no pins and no undo
 ├── `hex annotate draw` (Linux) -> the pen on or off, for desktops without
 │   the portal (it starts a recording drawing)
@@ -70,7 +81,7 @@ Draw                                     // capture.draw (capture_host::drawing)
 │   Check: capture_host the_shortcut_records_once_its_keys_come_up; none
 │   physical for the hold on a portal desktop ("Annotate pen" is logged)
 ├── Ink holds 650 ms, then fades over 650 ms on screen; every stroke stays in
-│   the bundle (keyframes, contact sheet, scrawl.json)
+│   the bundle (keyframes, contact sheet, annotation.json)
 ├── Linux: strokes are placed on the recorded screen in the ink overlay's
 │   own points. A native Wayland layer surface lays out in the desktop's
 │   logical points: a monitor pick whose portal names the output
@@ -151,9 +162,22 @@ On Linux                                 // capture.linux
 │   hardware
 ├── Frames -> the portal's PipeWire stream, libpipewire-0.3 loaded at run
 │   time (`maxFramerate` 60/1); 32-bit RGB as a linear DMA-BUF (niri, GNOME,
-│   KDE) or shared memory. A stream that ends or fails before its first frame
-│   ends the capture with that reason, keeping no voice; a stream with no frame
-│   yet when the person stops is saved with its voice and marks, the summary
+│   KDE) or shared memory, preferred in that order. A desktop with neither
+│   (#2899: niri 26.04 on NVIDIA offers only tiled DMA-BUFs) fails the
+│   stream with `no more input formats`; only then, once per capture, is
+│   EGL loaded (libEGL/libGLESv2 at run time) and every DRM EGL device (then
+│   Mesa's surfaceless platform) asked for the tiled layouts it imports
+│   (`eglQueryDmaBufModifiersEXT` minus external-only ones, merged across
+│   devices), each display terminated right after, and the stream reconnects
+│   offering those too (`Stream::offer_tiled`; several modifiers carry
+│   DONT_FIXATE so the producer picks one it can allocate; a format whose
+│   modifier is still unfixated isn't taken, Hex waits for the producer's
+│   settled one). Desktops that take linear or shared memory never touch EGL.
+│   A later renegotiation that changes only the modifier is followed on the
+│   CPU path; on the GPU encoder, or for a new size, it is only logged. No
+│   EGL or no device listing a tiled layout -> the original error. A stream
+│   that ends or fails before its first frame ends the capture with that
+│   reason, keeping no voice; a stream with no frame yet when the person stops is saved with its voice and marks, the summary
 │   saying the stream sent no frames
 ├── Encoding -> VA-API (libva loaded at run time): each DMA-BUF imported, scaled
 │   to a 2560 px long edge (1920 for a window, exact even sides padded to 16 px
@@ -170,14 +194,32 @@ On Linux                                 // capture.linux
 │   VA-API refusing the first frame's buffer (#1179: Intel Arc on the xe
 │   driver) -> the same CPU path instead of failing. The negotiated DRM
 │   modifier goes to the import and the log; the CPU never reads a tiled
-│   buffer as rows. A first frame neither path can read (a DMA-BUF the CPU
-│   can't map, or tiled) fails the capture with why, never a capture without
+│   buffer as rows: on the CPU path EGL imports it as a GL texture and
+│   `glReadPixels` copies it out as rows in the stream's byte order
+│   (`linux::egl::Reader`; one plane only). The reader opens nothing until
+│   the first tiled frame, then tries each device that lists the agreed
+│   layout and keeps the first that reads it (on two GPUs, whichever the
+│   compositor's buffer imports on); its context and display are destroyed
+│   and terminated when the recording ends, so no GPU stays awake for Hex
+│   between captures. A first frame neither path can
+│   read (a DMA-BUF the CPU can't map, a tiled one EGL can't import, or a
+│   multi-plane one) fails the capture with why, never a capture without
 │   a picture or a crash. Buffers PipeWire removes mid-stream (a
 │   renegotiation) are never queued again, and Hex maps buffers itself and
 │   unmaps a removed one only after the recorder's copy, so a renegotiation
 │   can't crash Hex. Check: vaapi render_nodes_in_order,
 │   level_and_sps_crop_match_resolution_and_60fps, pipewire
-│   offered_formats_parse_back, a_negotiated_tiled_modifier_is_read,
+│   offered_formats_parse_back, a_negotiated_tiled_modifier_is_read, egl
+│   only_renderable_tiled_layouts_are_offered, red_and_blue_trade_places,
+│   pipewire a_modifier_the_producer_has_yet_to_fixate_is_not_settled,
+│   capture::platform only_a_new_buffer_layout_is_followed_on_the_cpu,
+│   only_a_format_refusal_offers_tiled_buffers; locally (not committed): EGL
+│   readback of a linear 4x3 buffer kept bytes and row order on Mesa llvmpipe
+│   (surfaceless), and a display terminated and reopened read again; against
+│   PipeWire 1.4.2 a videotestsrc node (RGB/UYVY) refused the stream with
+│   `no more input formats` and `offer_tiled` renegotiated on the same node
+│   (refused again, as expected). Tiled readback on NVIDIA + niri, and the
+│   DONT_FIXATE handshake with niri, not observed,
 │   capture::platform output_sizes_stay_exact_even_dimensions… and
 │   cpu_x264_uses_superfast…; PipeWire 1920x1080 SHM -> x264 recorded 60/1 fps
 │   (598 frames in 9.97 s, 594 delivered) on hex-linux-nvidia; VA-API 60 fps
@@ -199,7 +241,7 @@ On Linux                                 // capture.linux
 ├── Words -> one foreground job on the listener's engine (its loaded model)
 ├── Copy -> the summary text through Hex's Linux clipboard (wl-copy or the
 │   X11 clipboard), as the Mac copies it; Labs › Copy a capture as one file puts
-│   `<stem>.scrawl.slim.zip` there instead, as a `text/uri-list` file
+│   `<stem>.hexannotation.slim.zip` there instead, as a `text/uri-list` file
 ├── Paste -> as the Mac: the contact sheet (image/png), then the summary,
 │   each with Hex's own Ctrl+V (linux/paste). An app that takes no image (a
 │   terminal) gets only the summary, which names the contact sheet; the Mac
@@ -229,10 +271,9 @@ On Linux                                 // capture.linux
 │   edge states that return to Selecting (Window starts the portal's picker,
 │   Area isn't offered), and takes the same opt-in whenever it does. Check:
 │   labs gnome_annotate_is_its_own_bit_*; not run on a GNOME session
-├── While it records, dictation starts nothing (the portal
-│   or grab already took their keys, so nothing reaches the app), unless Labs ›
-│   Dictate while annotating is on: then the shortcut dictates as usual and the
-│   capture keeps recording, hearing the words too
+├── While it records, the dictation shortcut dictates as usual and the
+│   capture keeps recording, hearing the words too (the portal or grab already
+│   took the keys, so nothing reaches the app)
 ├── Pane -> no Screen Recording row, no transcriber choice, no "Show in screen
 │   recordings" (the portal asks; Wayland can't keep overlays out)
 ├── Sending -> OpenCode's sessions and prompts over HTTP to the running
@@ -260,8 +301,8 @@ On Windows                               // capture.windows
 │   records every pointer move, click, wheel turn, and modifier change
 │   (capture_host::report_input, as the macOS tap): Shift alone inks, the
 │   laser follows the pointer, clicks are logged. Injected events are skipped
-├── While it records, dictation starts nothing, unless Labs › Dictate while
-│   annotating is on
+├── While it records, the dictation shortcut dictates as usual and the capture
+│   keeps recording
 ├── While dictating -> General's setting through windows/audio_control, one
 │   suppressor per capture, restored when it ends
 ├── Copy and paste -> the engine's own clipboard and Ctrl+V (handoff): the
@@ -302,7 +343,24 @@ On Windows                               // capture.windows
     cross-compiling (`cargo xwin clippy`, x86_64 and aarch64); never run on
     a Windows machine
 
-Settings › Annotate                      // capture.pane
+Annotate pane                            // capture.pane
+├── Header switch: `Annotations | Settings` (`Captures | Settings` while Labs ›
+│   Screenshots is on; hidden while both Annotate and Screenshots are off),
+│   matching Meetings' `Recordings | Settings` segmented switch. There is no
+│   separate Captures sidebar item
+│   ├── Annotations / Captures tab -> past annotations (and Screenshots shots /
+│   │   recordings while that Lab is on) from the last 30 days, searchable with
+│   │   Copy, Show in Finder, and two-step Move to Trash (rune_ui::captures)
+│   │   ├── Copy -> an annotation's summary as Annotate's own Copy puts it;
+│   │   │   a saved shot or recording as a file (macOS: picture and file;
+│   │   │   Windows: a file drop; Linux: a file URI)
+│   │   ├── Show in Finder -> "Show in folder" on Windows (Explorer with the
+│   │   │   item selected) and Linux (xdg-open on its folder), through
+│   │   │   meeting::reveal
+│   │   └── Move to Trash -> the Trash, the Recycle Bin on Windows, or Linux's
+│   │       freedesktop Trash (meeting::move_to_trash); not observed on a
+│   │       Windows PC
+│   └── Settings tab ->
 ├── Annotate (capture.enabled, default on) -> off: no host, shortcut,
 │   input, retention, or folder, and the pane shows only the top card. On
 │   (with shortcuts), its second line names the bound shortcut ("Tap ⌥⇧S,
@@ -342,7 +400,12 @@ Settings › Annotate                      // capture.pane
 │   with its keys. Check: rune_ui::scrawl tests
 ├── After an annotation (on) -> Keep (capture.media_days / bundle_days;
 │   Scrawl's presets or imported days), then Folder (capture.folder, default
-│   Scrawl's; path on the second line, Reveal | Change…)
+│   `<Hex support>/annotations`; path on the second line, Reveal | Change…).
+│   Change… opens the native folder chooser ("Annotations folder") on every OS:
+│   macOS's host saves the pick, Linux and Windows save it from the window; a
+│   cancel changes nothing, and a chooser that couldn't open or a refused save
+│   shows under the row. Check: rune_ui::scrawl::folder tests (the save, cancel,
+│   and error; no live dialog)
 ├── Advanced (on, macOS) -> a fold, closed until pressed (not saved):
 │   ├── Transcriber (capture.transcriber) -> Parakeet (default) | Apple
 │   ├── Show Hex in screen recordings (capture.show_overlays_in_recordings,
@@ -350,6 +413,10 @@ Settings › Annotate                      // capture.pane
 │   │   windows and a recording capture
 │   └── Replay last 15 s (capture.replay_hotkey, when Labs › Annotate last
 │       15 seconds is on)
+├── macOS menu bar (`macos_rune/status_item.rs`) -> `Annotate` (showing the
+│   saved shortcut, e.g. `⌥⇧S`, or `Stop Annotating` while recording) beside
+│   Paste Last Dictation whenever `capture.enabled` is on and Scrawl.app is not
+│   running; clicking toggles recording just like `hex annotate toggle`
 ├── Scrawl.app running -> "Scrawl is running" card + Use Hex for captures
 │   └── Click -> asks Scrawl to quit (nothing else quits it); Hex takes the
 │       shortcut within 2 s of Scrawl leaving
@@ -425,8 +492,15 @@ First launch with Annotate on            // capture.import
 ├── Esc while a capture records -> nothing: it reaches the app being recorded,
 │   and Hex's tap lets it through; a dictation under it goes on too (#786)
 ├── The binding is swallowed, never chord evidence for dictation
-├── Hold the dictation shortcut mid-capture -> dictation pastes as usual
-│   (only with Labs › Dictate while annotating on; without it, nothing starts)
+├── Hold the dictation shortcut mid-capture -> dictation pastes as usual into
+│   the app in front, History and Paste Last keep it, and the capture goes on
+│   recording with the same words in its own narration (both read one
+│   microphone timeline; dictation keeps priority over the capture's word
+│   chunks). Caps Lock and middle-mouse dictation start there too. The HUD
+│   stays on its edge and moves past the capsule (overlay dock, below)
+│   // checks: holding_option_dictates_while_a_capture_records and
+│   // escape_during_a_capture_ends_nothing (suppression); not observed on a
+│   // real Mac, Linux session, or Windows PC
 └── Another app holds Secure Event Input -> ⌥⇧S still starts and stops (a
     Carbon hotkey while it lasts; Esc doesn't arrive). See dictation.md's
     Shortcuts Under Secure Input
@@ -438,6 +512,9 @@ While a capture records                  // capture.quiet
 │   assertion, and it never counts as an intentional dictation
 ├── Stop, cancel, discard, failed start, captures off, quit -> released; a
 │   switch carries it to the next capture without restoring in between
+├── Paste Last (⌥⇧V) -> pastes on a tap, and a hold opens Labs › Paste Last
+│   picker, as without a capture; the capture records on, and the open
+│   picker's clicks, scrolls, and keys never reach it (drawing::Picker)
 ├── Dictation shortcut -> starts nothing while it records
 │   (macOS: recognition.rs swallows it in the tap; Linux: linux/dictation
 │   ignores Start). Nothing leaks to the app in front. With Labs › Dictate
@@ -455,7 +532,7 @@ While a capture records                  // capture.quiet
 
 Switching target                         // capture.switch; the capsule's chips
 ├── The recording capsule shows no target chips: a recording is the screen.
-│   Switching (below) remains for the CLI, the picker, and the playground
+│   Switching (below) remains for the CLI and the picker
 ├── CaptureCommand::Switch(target) -> discard and start in one step: no snapshot
 │   shows nothing recording in between (Scrawl's switch_recording)
 │   ├── No room to start (two writing, Hex stopping) -> refused `busy` before
@@ -531,18 +608,17 @@ The capsule                              // capture.capsule (rune_ui/capture_cap
 │   │   (Screen Recording is off for Hex, or the screen source failed or sent
 │   │   no frames), no contact sheet; a permission miss opens the helper once
 │   │   its capsule folds
-│   └── Story: hex://story/prototypes/capture-capsule/permission; goldens
-│       capture-capsule-permission{,-restart,-ready}
+│   └── Goldens: capture-capsule-permission{,-restart,-ready}
 ├── A shown recording that leaves with no outcome (a discard, from a chip or
 │   `hex capture discard`) -> the capsule leaves; the picker a chip opened
 │   stays. A switch that can't start settles the recording it discarded as
 │   failed, which the capsule shows as "Couldn't start"
-├── Recording -> `● 0:07 │ ✎ │ ■ ✕`: the timer, the toolbar (the pen, its
-│   only tool, lit with the accent fill while drawing), a divider, stop
-│   (Finish) and ✕ (asks "Discard?" first), all equal square icon buttons
-│   with tooltips "Draw", "Stop", "Discard". Goldens: recording,
-│   recording-drawing (rendered on apollo)
-├── Target chips (playground stories only; feed sends no Input::Chips) ->
+├── Recording -> `● 0:07  ✎ ⌖ ■ ✕`: the timer, then the toolbar (the pen,
+│   its only tool, lit with the accent fill while drawing, and ⌖ for the
+│   target), stop (Finish) and ✕ (asks "Discard?" first), one row of equal
+│   28 pt boxes with no divider and tooltips "Draw", "Source", "Stop",
+│   "Discard". Goldens: recording, recording-drawing
+├── Target chips (⌖ opens them on demand) ->
 │   Area · Window · Screen, plus iPhone while a phone is cabled, for 3.5 s
 │   ├── `worked` -> they fold once seen for 0.9 s; never while the pointer is on
 │   │   the capsule, and 1.2 s after it leaves
@@ -577,11 +653,13 @@ The capsule                              // capture.capsule (rune_ui/capture_cap
 │   │   opacity tweens, so nothing ticks: the capsule wakes only when the window
 │   │   ends. Reduce Motion steps it a second at a time. It is the Undo chip's
 │   │   own outline, draining clockwise from the top
-│   ├── The pointer on the capsule -> holds the countdown, one that starts
-│   │   under it too: the ring stands still (Reduce Motion too), Undo never
+│   ├── The pointer moving on the capsule -> holds the countdown: the ring
+│   │   stands still (Reduce Motion too), Undo never
 │   │   runs out, and a rule's send waits (`CaptureCommand::Hold`). Leaving
 │   │   goes on with the time it had left, at least 1 s. A pick already went,
-│   │   so only its Undo waits (`Flow::hold_countdown`)
+│   │   so only its Undo waits (`Flow::hold_countdown`). A countdown that
+│   │   starts under a resting pointer (the one that clicked ■) runs until the
+│   │   pointer moves (`Flow::touched`)
 │   ├── A capture of Ghostty -> the focused pane's folder and title
 │   │   (Ghostty's AppleScript), and what runs in front in it, read from the
 │   │   process tree under Ghostty (libproc: the shell's tty and foreground
@@ -614,13 +692,62 @@ The capsule                              // capture.capsule (rune_ui/capture_cap
 │   "Try again" (never offers Paste) and Inspect
 │   ├── Saved with a suggestion (`Route::Guess`, default `list` flow) ->
 │   │   compact bar: `[thumb] Copied  [→ X  ⌄]  ✕` (one unified split-chip fill,
-│   │   no divider; clicking left sends to X at once, `⌄` opens the searchable
-│   │   Send-to list whose footer carries `All rules…` opening Settings › Annotate ›
-│   │   Auto-send rules). Nothing sends until picked; `Shift`-click in the list
-│   │   still saves a rule.
+│   │   no divider; clicking left sends to X at once, `⌄` or pressing the Annotate
+│   │   shortcut again opens the searchable Send-to list whose footer carries
+│   │   `All rules…` opening Settings › Annotate › Auto-send rules). Once search
+│   │   is already open, pressing the shortcut again starts a new recording.
+│   │   Clipboard-only (no sessions) and unreachable capsules never claim the
+│   │   shortcut. Nothing sends until picked; `Shift`-click in the list still
+│   │   saves a rule.
+│   │   └── Labs › Shortcut pastes a capture (labs.annotate_shortcut_pastes,
+│   │       macOS, off) -> while the capsule shows Paste and no list is open
+│   │       (saved without routing, clipboard-only, no suggestion, or
+│   │       unreachable), the shortcut presses Paste and lets go; the next press
+│   │       records. A suggestion hides Paste, so there it still opens search.
+│   │       Check: capture_capsule::flow::keys
+│   │       the_capture_shortcut_pastes_while_paste_shows,
+│   │       the_capture_shortcut_still_searches_where_paste_is_hidden_or_the_lab_is_off
+│   │   └── Labs › Arrow keys pick a session (labs.annotate_arrow_suggestions,
+│   │       macOS, off) -> a capture answered with a guess or recent sessions
+│   │       opens its Send-to list at once (up to five rows, suggestions first,
+│   │       then the newest sessions) with the first row highlighted. The tap
+│   │       hands the capsule Up, Down, Return and Escape (`CapsuleKeys::Arrows`):
+│   │       the arrows move the highlight, Return sends to it (⇧ saves a rule),
+│   │       Escape or a click away folds the list and releases the keys. Other
+│   │       keys still reach the app in front unless the pointer moved onto the
+│   │       list. A rule, a failure and an empty list open nothing, and a folded
+│   │       list is not reopened by a later answer. Check:
+│   │       capture_capsule::flow::keys the_arrow_keys_work_a_finished_captures_top_sessions
+│   │       and capture_host takes; no live capture was run
+│   │   └── Labs › Suggest the last session (labs.annotate_last_session, macOS,
+│   │       Linux, Windows, off) -> a session picked by hand (a chip, the list, a
+│   │       reroute) is remembered for the capture's site (the tab's origin),
+│   │       else its terminal folder, else its app, in
+│   │       `<support>/annotation-router/last-picks.json`. The next capture of
+│   │       the same one within a day gets that session as a weighed clue
+│   │       ("last one went here": 80 points within an hour, 60 after), so it
+│   │       leads the suggestions while the session is still open. A suggestion
+│   │       only, never sent by itself; saved rules and every obeyed source still
+│   │       decide first, and Undo forgets the capture's own pick. Check:
+│   │       capture_host::routing::last_pick (the store and the clue; no live
+│   │       capture was run)
+│   │   └── Labs › Repeat the last send (labs.annotate_repeat_send,
+│   │       macOS, Linux, Windows, off) -> the same store, read whether or not
+│   │       Suggest the last session is on. A capture within five minutes of the
+│   │       pick gets the clue at send strength (95), so with a clear lead it is
+│   │       `Route::Rule` marked "Same as last": "Sending to X" with the Undo
+│   │       ring, sent when the countdown ends, with `Always…` offered as after
+│   │       a Jev pick. A repeated send counts as a pick, so the run goes on five
+│   │       minutes at a time; Undo (before or after it goes) forgets the pick
+│   │       and ends the run. Another clue as strong (a dev server's port, the
+│   │       terminal's own session) leaves it a suggestion. Check:
+│   │       capture_host::routing::last_pick
+│   │       repeat_sends_a_capture_within_five_minutes_of_the_pick_and_suggests_after
+│   │       (the decision only; no capsule or live send was run)
 │   ├── Queued (`RouteDelivery::Queued`) -> `[thumb] Queued  [⏱ X  ⌄]  ✕`
 │   │   naming the target session, with the hover tooltip carrying `why`, and `⌄`
-│   │   opening the Send-to list to redirect or `Cancel send`
+│   │   or pressing the Annotate shortcut again opening the Send-to list to
+│   │   redirect or `Cancel send`
 │   ├── Post-send `Always…` configurator -> on a manual send without an existing
 │   │   rule (`[thumb] Sent to X  [Always…]  [Undo]  ✕`), clicking `Always…`
 │   │   pauses dismiss/countdown and opens an inline popover under the capsule:
@@ -709,8 +836,8 @@ The capsule                              // capture.capsule (rune_ui/capture_cap
 │   │   │   typing there never loses a letter. ⌫, ↑↓, ⏎, and Esc stay the
 │   │   │   app's until the search opens
 │   │   │   (`typing_stays_the_apps_until_the_pointer_moves_onto_the_suggestions`)
-│   │   ├── Suggestions -> at the session tap no key at all (the toast's
-│   │   │   ⏎ and ⇥ aside), only a mouse press, which folds them (the click
+│   │   ├── Suggestions -> at the session tap no key at all, only a mouse
+│   │   │   press, which folds them (the click
 │   │   │   still reaches the app) unless the pointer is on the pill or the
 │   │   │   list under it: the tap reports the press before the overlay gets
 │   │   │   it, so a click on a row would otherwise fold the row away first
@@ -751,9 +878,8 @@ The capsule                              // capture.capsule (rune_ui/capture_cap
 │   │   Inspect and ✕ are one row of 28 pt
 │   │   boxes 6 pt apart and 6 pt in from the walls; Paste's is filled, and
 │   │   its 32 pt chip is still what takes the click
-│   │   (`the_ready_line_and_its_list_share_their_edges`). Two looks while Kit picks (tuning `top_line`):
-│   │   TopLine::Quiet (default) says the label in quiet MEDIUM ink;
-│   │   TopLine::Icons uses stronger ink. Both retain the annotation label
+│   │   (`the_ready_line_and_its_list_share_their_edges`). The label is drawn
+│   │   in quiet MEDIUM ink beside the preview
 │   ├── The lead is the capture's first frame (`frames/frame-01.png`, else the
 │   │   contact sheet), cropped to a small rounded card once the bundle is
 │   │   written and decoded off the UI thread; until then, or without one, a
@@ -769,12 +895,8 @@ The capsule                              // capture.capsule (rune_ui/capture_cap
 │   │   was taking sends back
 │   ├── Search's tooltip and accessible name include the configured capture
 │   │   shortcut; no keycaps appear in the ordinary completed header. The
-│   │   search's footer reads "Send ⏎", "Remember ⇧⏎", "New capture ⌥⇧S"; the
-│   │   cursor's and the notch's cards end in "Search ⌥⇧S" under their guesses.
-│   │   The footer sits apart from the rows in one of
-│   │   two looks while Kit picks (tuning `list_footer`): ListFooter::Band
-│   │   (default), a full-width band on its own fill under a rule, or
-│   │   ListFooter::Well, a rounded well inset like the rows
+│   │   search's footer reads "Send ⏎", "Remember ⇧⏎", "New capture ⌥⇧S"; it
+│   │   sits apart from the rows on a full-width band under a rule
 │   └── Long names give way together so the widest row stays inside the panel
 ├── Every change moves at once, as Dynamic Island's: the walls and what stays
 │   travel on `island`, the dictation HUD's morph (`rune_hud::spring::MORPH`,
@@ -785,57 +907,14 @@ The capsule                              // capture.capsule (rune_ui/capture_cap
 │   (`content_in` 0.30 s, `content_out` 0.24 s). Nothing staggers, and nothing
 │   waits for a wall or for other content; only an entry takes two frames
 │   (the origin pose, then rest). The list under the capsule comes and goes
-│   on the same springs. The playground's Transition card tunes all of it
+│   on the same springs
 ├── Reduce Motion -> the capsule enters at rest and leaves where it is (no
-│   origin pose, menu-bar fold, or edge glow), changes jump, nothing blurs
-│   or scales; the shell, at the notch too, fades on the HUD's short fade
+│   origin pose or edge glow), changes jump, nothing blurs or scales; the
+│   shell fades on the HUD's short fade
 │   (`reduce_motion_only_fades_the_capsule`)
-└── After a capture, one of five flows (`capture.capsule_flow`, the
-    playground's "Flow after a capture"; prototypes to compare, clips in
-    r22-flows). Only the guesses' look changes; rules, Undo, ✕ and the
-    keys the capsule takes stay the same. Each capsule story's variants
-    pick one, so a link opens a state in a flow:
-    `hex://story/prototypes/capture-capsule/suggestions?variant=toast`
-    ├── list (default) -> today's list under the capsule, as above
-    ├── toast -> one line "Send to X ⏎" with "Next ⇥" for more than one
-    │   guess; ⇥/⇧⇥ cycle (CapsuleKeys::Suggest { cycle }), ⏎ or a click on
-    │   the line sends the one shown
-    ├── menu_bar -> the frame plus "NAME 1/2/3" chips for MENU_HINT_S (4 s),
-    │   then the capsule folds into the menu-bar item
-    ├── cursor -> recording stays under the menu bar; the "Send to" card
-    │   (number, name, reason) opens at the pointer and its Sent stays there
-    └── notch -> a black shape grows out of the notch (the measured one on
-        macOS's pointer screen, read when the panel may go to that display:
-        a new capture, an anchor change, the capsule coming back from
-        hidden, or while the picker is open. A capsule that is showing and
-        not following stays put when the pointer moves, whatever the notch
-        there reads; left and right edges snapped to the backing pixels, the
-        panel moved under its middle and pinned to the display it was
-        measured on, so the panel and the notch can't disagree. Pinned, Rune
-        doesn't follow the pointer for it; while the picker is open, Hex
-        re-reads the pointer's screen at the picker's display-check cadence
-        (`picker::DISPLAY_EVERY`, 100 ms) and re-places display and inset
-        together, so the capsule crosses with the picker within that
-        cadence. Only the fallback that couldn't read the screen keeps
-        `UnderPointer`, where Rune can show one frame at the previous inset
-        before Hex re-places it; 185 pt
-        on a flat display, a pretend one the menu bar's height, so its panel
-        lands within a point of the display's middle rather than exactly on
-        it) into the pill and the same card, its content under the notch,
-        and shrinks back into it
-        (capture_capsule/notch.rs). The playground's "Prototypes/Capture capsule/notch"
-        story plays it on a 14-inch MacBook Pro and a 27-inch display, side
-        by side or each whole, at their real sizes
-    The playground's "Prototypes/Capture capsule/family" story (playground/family.rs)
-    plays a dictation and then a capture in one shape on the same springs:
-    from the notch on a 14-inch MacBook Pro, and on a flat 27-inch display
-    inside the menu bar (hud_placement's 3 pt inset) or floating 6 pt under
-    it. Its variants draw the voice as Dot scope's braid (its real
-    simulation), bars, or a line; only the capture adds a red dot or a small
-    screen, the cue alternating each loop
-    Gap: only the shapes are prototyped; the menu-bar item's capture list
-    is not, the app reads the notch's edges but not its height (the walls
-    run up past the screen's top), and no flow but list has run live
+└── After a capture, the finished capsule offers the suggestions in one
+    list under it (`capture_capsule/list_view.rs`); rules, Undo, ✕ and the
+    keys the capsule takes stay the same in every state
 
 The on-screen picker                     // capture.picker (capture_capsule/picker.rs)
 ├── A full-screen Rune overlay on the pointer's display, under the capsule,
@@ -922,7 +1001,7 @@ While a capture records                  // capture.input
     at the start -> the first Shift drag inks
 
 hex capture start                        // capture.start; needs a listening Hex
-├── Creates <captures folder>/<unix ms>.scrawl (owner-only) -> reply: recording + bundle path
+├── Creates <captures folder>/<id>.hexannotation (owner-only) -> reply: recording + bundle path
 ├── Two stopped captures still writing -> refused `busy`
 ├── Copies the dictation timeline from now into a bounded sink (no second stream)
 ├── In the background: Scrawl's engine starts on the active display
@@ -950,7 +1029,7 @@ Never on Hex's path                      // capture.isolation
 Retention                                // capture.retention
 ├── Hex's own thread: Scrawl's retention pass with capture.*'s policy, 90 s after
 │   captures turn on, then hourly; skipped while a capture records or writes,
-│   or while Scrawl.app runs (it cleans the shared folder then)
+│   or while Scrawl.app runs; Hex only cleans complete Hex v1 packages
 ├── Linux sends media to the desktop Trash itself (the freedesktop.org Trash
 │   layout, no `trash` command; macOS uses /usr/bin/trash, Windows the
 │   Recycle Bin), so file managers can restore it
@@ -993,23 +1072,23 @@ hex capture stop                         // capture.stop
     │   `words_for_editor`)
     ├── Past 8 h -> audio.wav stops growing and the rest is one gap; a disk
     │   guard, never a memory bound (iPhone and replay narration are decoded in
-    │   memory and so are not covered by it), and scrawl.json's
+    │   memory and so are not covered by it), and the manifest's
     │   audioStoppedAtMs makes summary.md say "Audio stopped at 8:00:00; the
     │   rest of this capture has no audio" (a failed audio write says where too)
     ├── Cancel or a failed screen source -> the partial audio is closed and
-    │   removed with the bundle; a crash leaves it, and retention trashes it
-    │   like any other media (a movie and a partial are never a bundle recover
-    │   rebuilds)
-    ├── recording.mp4, capture.json, audio.wav, frames/, scrawl.json,
+    │   removed with the bundle; a crash leaves it. With no published manifest,
+    │   Hex neither retries the build nor removes the partial media on startup
+    ├── recording.mp4, capture.json, audio.wav, frames/, annotation.json,
     │   summary.md; then every file 0600 and folder 0700
     ├── Keyframes decoded from recording.mp4 by scrawl-helper (beside `hex`: in
     │   Hex.app's Contents/MacOS or target/<profile>; or $SCRAWL_HELPER); helper
     │   missing -> the 480 px sampled frames
     ├── Spoken cues (look, now, here, this…) pick the keyframe the screen
     │   changes to; they also count in Spanish (mira, ahora, aquí, esto…),
-    │   French, German, Portuguese, and Italian, whatever the dictation
-    │   language. Check: scrawl-capture keyframes
-    │   spoken_cues_count_in_other_languages
+    │   French, German, Portuguese, Italian, and Turkish (şimdi, bakın, işte,
+    │   burası…; a capital İ still matches), whatever the dictation language.
+    │   Check: scrawl-capture keyframes spoken_cues_count_in_other_languages,
+    │   turkish_spoken_cues_match_with_a_dotted_capital_i
     ├── Transcription fails -> logged; the bundle has no words, and the outcome says why
     ├── Written -> image and text copied to the clipboard (Scrawl's handoff),
     │   or the light zip alone with Labs › Copy a capture as one file (capture.copy)
@@ -1020,7 +1099,7 @@ Copying a written capture                 // capture.copy; Labs › Copy a captu
 │   macOS and Windows through Scrawl's handoff (Windows may also put the
 │   contact sheet PNG when the clipboardImage experiment is on), Linux the
 │   summary text through Hex's paster
-├── On -> crates/capture/src/slim_zip.rs writes <stem>.scrawl.slim.zip inside
+├── On -> crates/capture/src/slim_zip.rs writes <package-name>.slim.zip inside
 │   the bundle (a temp name, then rename) and puts only that file on the
 │   clipboard: macOS a file URL through handoff::copy_file_to_clipboard (the
 │   screenshot card's file copy uses it too), Windows CF_HDROP (a DROPFILES
@@ -1040,7 +1119,7 @@ Copying a written capture                 // capture.copy; Labs › Copy a captu
 │   ├── Refused rather than written as ZIP64 at 0xFFFF files or 0xFFFFFFFF
 │   │   bytes
 │   ├── A terminal paste gets no text: the clipboard holds only the file
-│   ├── scrawl.json and summary.md still name media the zip leaves out
+│   ├── The manifest and summary.md still name media the zip leaves out
 │   │   (recording.mp4, audio.wav, frames-full/), because they describe the
 │   │   whole capture
 │   └── The capsule's Paste, Inspect, Send to…, routing, and retention still
@@ -1088,8 +1167,8 @@ What a send carries                      // capture.send (router opencode::send_
 Where it goes                            // capture.route; capture.routing's autoSend on
 ├── Once recording starts -> a capture-look thread reads the tab,
 │   terminal, and sessions in front (Scrawl's router, in Hex's process, with
-│   Scrawl's own router folders, so `scrawl router undo` and its evals see Hex's
-│   sends as Scrawl's). The whole look has 15 s: steps not begun by then are
+│   Hex's own annotation-router folder, not the standalone app's undo or outbox).
+│   The whole look has 15 s: steps not begun by then are
 │   skipped, and routing waits 1 s more for the one under way, then goes on
 │   without it. The newest-session list starts beside local sensing; exact
 │   folders are read in the other lane as soon as the clues name them (at most
@@ -1213,7 +1292,7 @@ hex annotate inspect|zoom|frames|skill   // capture.agents; labs.annotate_agent_
 ├── inspect [<capture>=latest] -> `summary.md` (sketch::summary_markdown)
 │   ├── --marks -> one `agent_context::MarkEntry::line()` per mark, time order,
 │   │   or `No marks`; --marks --json -> the entries as a JSON array
-│   └── --json -> `scrawl.json` pretty-printed as written
+│   └── --json -> `annotation.json` (or legacy `scrawl.json`) pretty-printed as written
 ├── zoom [<capture>=latest] (--at <M:SS|secs|phrase> | --mark <n|id> [--frame N])
 │   [--span secs=2] [--frames N=12] [--full] -> `zoom::zoom` into a sheet at
 │   `<bundle>/zoom/zoom-<from>-<to>.png`; prints the sheet's path,
@@ -1261,9 +1340,9 @@ transcribing between chunks and keep their audio (shutdown waits ≤ 2 s)
 │   └── Display plug/unplug (`CGDisplayRegisterReconfigurationCallback`) or a
 │       stopped stream -> reopens on the active display with bounded backoff
 ├── `hex capture replay` (`hex annotate replay`) -> exports up to 15 s (`> 15 s`
-│   is rejected by ScreenCaptureKit `-3812`) into `<captures>/<unix ms>.scrawl`
+│   is rejected by ScreenCaptureKit `-3812`) into `<captures>/<id>.hexannotation`
 │   without stopping the buffer, probes and decodes keyframes with `scrawl-helper`,
-│   writes `capture.json` and `scrawl.json` (`missing: "no_audio"`), copies to
+│   writes `capture.json` and `annotation.json` (`missing: "no_audio"`), copies to
 │   the clipboard, and feeds `capture.route`
 └── `capture.replay_hotkey` (unbound by default; recordable in
     Settings › Annotate while the lab is on, or `hex settings set capture.replay_hotkey`)
@@ -1274,7 +1353,7 @@ transcribing between chunks and keep their audio (shutdown waits ≤ 2 s)
         transcribed with word timestamps, and anchored onto the final keyframe
 ```
 
-`scrawl.json` is Scrawl's bundle manifest. Its `transcript.words` are
+`annotation.json` wraps the same capture payload that old `scrawl.json` files carry. Its `transcript.words` are
 `{t0, t1, text}` in milliseconds from the capture's start (`t0_boot_ns`, the
 boot-time clock audio and shortcuts share), and `audio.wav` starts at that
 start too, padded with silence when the microphone began late or dropped
@@ -1322,6 +1401,7 @@ Checks:
   `controls_are_idempotent_and_stop_writes_a_scrawl_bundle`,
   `an_engine_that_cannot_start_leaves_nothing_behind`,
   `a_screen_source_that_gives_up_ends_the_capture`,
+  `a_finisher_failure_reaches_the_capsule_with_its_reason`,
   `scrawls_engine_claims_nothing_machine_wide`,
   `the_timeline_resamples_pads_gaps_and_ends_at_the_stop`,
   `a_pending_gap_and_a_stalled_tail_come_back_from_the_closed_sink`,
@@ -1451,17 +1531,7 @@ Checks:
   `a_written_copy_offers_paste_and_inspect_as_icons`,
   `every_change_moves_at_once`,
   `entry_lands_the_pose_instantly_then_springs_to_rest_with_its_content`,
-  `the_toast_cycles_its_guesses_and_return_sends_the_one_shown`,
-  `the_menu_bar_hint_is_brief_and_its_chips_send`,
-  `the_cursor_card_lists_its_guesses_at_the_pointer`,
-  `the_notch_hangs_from_the_top_edge`,
-  `the_default_notch_rests_where_it_always_has`,
-  `the_notch_shell_fits_a_measured_notch`,
-  `notch_content_centres_on_the_notch`,
-  `a_wide_recording_row_stays_inside_the_notch_shell`,
-  `a_measured_notch_refreshes_the_entry_and_the_rest`,
-  `a_measured_notch_never_tucks_under_reduce_motion`,
-  `the_menu_bar_flow_folds_up_toward_the_menu_bar`, goldens
+  goldens
   `tests/golden/capture-capsule-*.png`, and
   `the_capsule_moves_inside_its_panel_and_comes_to_rest`, which traces every
   scripted state change per frame, Calm and Reduce Motion, for no pops,
@@ -1469,40 +1539,7 @@ Checks:
   motion-lint. `cues_mark_start_stop_sent_and_taking_back`,
   `nothing_heard_says_so`, and `a_capture_with_no_words_says_nothing_was_heard`
   cover the tones and the empty transcript. Observed (Oct 27, worker, r19 motion): all 28
-  capsule runs, Calm and Reduce Motion, pass lint. In
-  [notch.rs](../../src/rune_ui/capture_capsule/notch.rs):
-  `the_default_geometry_is_the_pretend_notch`,
-  `a_measured_notch_moves_the_panel_with_its_edges`,
-  `a_two_x_notch_lands_on_whole_pixels`, and
-  `edges_between_pixels_snap_outward_or_inward`. Flat displays go through
-  the same measured path with the pretend notch, so their panel is
-  pixel-snapped within a point of the display's middle, not exactly on it.
-  Which poll re-measures and re-places is decided by `move_of` in
-  [mod.rs](../../src/rune_ui/capture_capsule/mod.rs), tested by
-  `a_showing_capsule_that_is_not_following_stays_put`,
-  `a_new_capture_places_the_capsule_on_the_pointers_display`,
-  `an_anchor_change_places_the_capsule_again`,
-  `a_capsule_coming_back_from_hidden_places_on_the_pointers_display`, and
-  `following_places_only_for_a_changed_notch`: a showing capsule that isn't
-  following never moves because the pointer's notch changed, a capsule coming
-  back from hidden is placed before it shows rather than on the display it
-  last hid on, and following moves it only for a changed notch. Whether a
-  poll looks at the pointer's screen on its own (an open picker over a
-  pinned capsule with an overlay) is `follows_display`, tested by
-  `only_an_open_picker_over_a_pinned_capsule_looks_again`. The native
-  read, the re-place, and the 100 ms wake itself have no test: they need two
-  real displays.
-- Playground: `hex capsule-playground` (feature builds; hidden), or
-  `scripts/build-capsule-playground.sh` for an ad-hoc signed
-  `Hex Playground.app`, runs the real capsule in a window of its own against a
-  fake host, with state buttons, the whole flow, slow motion, Reduce Motion,
-  the tones, and live tuning ([tuning.rs](../../src/rune_ui/capture_capsule/tuning.rs);
-  "Copy values" copies its `DEFAULT`). It reads and writes no Hex data and
-  records or sends nothing. The whole flow picks the first suggestion;
-  its "Saved rule" toggle plays a rule's send, sent at once, instead.
-  `--snap --scene suggestions|shift|sent-rule|search|typed|picked|rule|recording`
-  renders it. The tones were checked by waveform and level only, never on
-  speakers.
+  capsule runs, Calm and Reduce Motion, pass lint.
 - Picker, in capture_capsule/picker.rs and tests.rs: geometry, label, and
   target tests, `the_picker_records_what_it_shows_and_comes_to_rest`, and
   `picker_stills_and_motion`, which scripts window hover, an area drag, and
@@ -1553,6 +1590,44 @@ from a folder name. They remain available through their existing actions.
 The [Mac picker](dictation.md#paste-last-picker-labs-macos) (Labs › Paste Last
 picker) reads the mark; failure to write it does not fail the capture or affect
 its send.
+
+## Overlay dock
+
+Meeting capsules, Annotate's capsule and recording toolbar, and the dictation
+HUD share one coordinator, `desktop::overlay_dock`. Each claims the body it
+draws on its screen edge (display, edge, alignment, size, distance from the
+edge); a surface asks how far past its natural place it must sit to clear every
+surface that outranks it on that edge of that display, 8 pt apart
+(`overlay_dock::GAP`, the spatial scale's step).
+
+```ts
+Rank  Surface                          Moves?
+0     meeting pill / panel (corners)   never: stays where it was thrown
+1     Annotate capsule (under the bar) drops below a meeting it would meet
+      Annotate capsule (notch)         never: the notch doesn't move
+      recording toolbar (bottom)       claims only
+2     dictation HUD                    clears all of them on its own edge
+      ├── under the bar / above the Dock -> moves along its edge, past each
+      ├── in the menu bar or the notch   -> meets one: comes out under the bar, then clears
+      └── beside the pointer (lab)       -> on no edge: claims nothing
+```
+
+- Displays are told apart by `NSScreenNumber` on macOS and the monitor's device
+  name on Windows; a surface on another display never moves anything. Linux
+  names no displays, so its claims are the primary display's.
+- A centred surface and a cornered one meet only when their spans do on that
+  display's width, so on a laptop the default top-right meeting pill and the
+  centred capsule leave each other alone; a narrow display, the finished
+  meeting panel, or a capsule list wide enough to reach the corner moves the
+  capsule down.
+- Reflow: the HUD asks every frame on macOS and every 250 ms on Linux and
+  Windows; the capsule as it polls (at least once a second while recording);
+  a meeting capsule re-claims as it shows, opens, moves, or hides. A surface
+  that hides lets the others fall back to their natural places.
+- Checks: `overlay_dock` (meeting + Annotate, meeting + dictation, all three,
+  bottom edge, notch and flat, different displays, hiding and showing again,
+  unmeasured displays), `capture_capsule::dock`, `rune_hud::dock`. Not
+  observed on a real display with all three up.
 
 ## Repeated recording resources (`capture.encoder-memory`)
 

@@ -47,12 +47,28 @@ internal data class KeyboardPage(
     /** Labs › Keyboard › Local currency: the phone's symbol, read once for the page, that the 123 page shows
      * in place of $ and that d holds on the letters, or null for $. */
     val currency: Char? = null,
+    /** Labs › Keyboard › SwiftKey layout: SwiftKey's held letter symbols and bottom row on the letters, and its
+     * 123 and {&= pages in place of Gboard's ?123 and =<. */
+    val swiftKey: Boolean = false,
+    /** Labs › Keyboard › Compact German layout: German's letters without the ü, ö and ä keys, held on u, o and a. */
+    val compactGerman: Boolean = false,
 ) {
+    /** Which letters the keys draw and hold: [KeyboardLetters.COMPACT_GERMAN] for German with Compact German layout
+     * on, else the layout's own code. */
+    val letterLayout: String get() =
+        if (compactGerman && language.layoutCode == "de") KeyboardLetters.COMPACT_GERMAN else language.layoutCode
+
     val lines: List<String> get() = when {
-        !symbols -> KeyboardLetters.rows(language.layoutCode)
+        !symbols -> KeyboardLetters.rows(letterLayout)
+        swiftKey && more -> KeyboardLetters.swiftKeySymbols(currency)
+        swiftKey -> KeyboardLetters.swiftKeyNumbers(currency)
         more -> KeyboardLetters.symbols(currency)
         else -> KeyboardLetters.numbers(currency)
     }
+
+    /** SwiftKey's {&= page has no comma, period or emoji key in its bottom row: these four marks sit between space
+     * and enter instead. Every other page has none, and keeps its comma and period keys. */
+    val bottomMarks: String get() = if (swiftKey && symbols && more) KeyboardLetters.SWIFTKEY_BOTTOM else ""
 
     val commaText: String get() = if (symbols) "," else kind.mark
 
@@ -108,6 +124,10 @@ internal object KeyboardMetrics {
     const val DELETE_CANCEL = 32f
     const val DELETE_REPEAT_DELAY = 400L
     const val DELETE_REPEAT_EVERY = 50L
+    /** A key held this long shows what it holds (Gboard's long press: between 300 and 350 ms). */
+    const val HOLD_MS = 300L
+    /** A key held still this long dictates, as the Hex key does (SwiftKey layout's comma). */
+    const val TALK_HOLD_MS = 350L
     /** Gboard's pads: 53.3 dp keys on the letters' 58.9 dp rows (a 5.7 dp gap between rows). */
     const val PAD_ROW_GAP = 5.7f
     /** Gboard ticks again as a key lifts when it was held at least this long. */

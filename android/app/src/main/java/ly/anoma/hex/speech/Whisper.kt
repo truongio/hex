@@ -12,8 +12,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
-/** A dictation's text (null when it failed) and the note that goes with it, if any. */
-internal class Heard(val text: String?, val note: String? = null)
+/** A dictation's text (null when it failed), the note that goes with it, if any, and the language Labs › Automatic listens
+ * for the language chose for it among several ([spoken]; null when it chose none). */
+internal class Heard(val text: String?, val note: String? = null, val spoken: DictationLanguage? = null)
 
 internal interface Recognizer {
     /** Loads the model [options] dictate with ahead of a dictation, while it records (on the transcription thread).
@@ -25,10 +26,13 @@ internal interface Recognizer {
     fun abort(job: Long) {}
     /** [job]'s decode times for Labs › Diagnostics, once it has run; null for another or none. */
     fun spent(job: Long): SpeechModel.Spent? = null
+    /** A dictation's durations once it went in, with the options it started with (Labs › Pick the English model for this
+     * phone). */
+    fun timed(times: DictationTimes, options: SpeechOptions) {}
 }
 
 /** Shown when a shortage of memory sent an English dictation to today's model; at most once a day. */
-internal const val LOW_MEMORY_NOTE = "Phone was low on memory, so this one used standard dictation."
+internal const val LOW_MEMORY_NOTE = "Low on memory: used standard dictation."
 
 internal class LocalSpeech(private val app: Context) : Recognizer {
     override fun prepare(options: SpeechOptions): Boolean {
@@ -39,10 +43,12 @@ internal class LocalSpeech(private val app: Context) : Recognizer {
     override fun decode(pcm: ShortArray, count: Int, options: SpeechOptions, job: Long): Heard {
         if (SpeechModel.multilingual(app, options)) MultilingualParakeet.decode(app, pcm, count)?.trim()?.let { return Heard(it) }
         val decoded = SpeechModel.decode(app, pcm, count, options, job)
-        return Heard(decoded.text, if (decoded.lowMemory && lowMemoryNoteDue()) LOW_MEMORY_NOTE else null)
+        return Heard(decoded.text, if (decoded.lowMemory && lowMemoryNoteDue()) LOW_MEMORY_NOTE else null,
+            decoded.choice?.takeIf { it.probabilities != null }?.language)
     }
     override fun abort(job: Long) = SpeechModel.abort(job)
     override fun spent(job: Long) = SpeechModel.spent(job)
+    override fun timed(times: DictationTimes, options: SpeechOptions) = ModelChoiceStore(app).dictated(times, options)
 
     private fun lowMemoryNoteDue(): Boolean {
         val prefs = app.getSharedPreferences("speech", Context.MODE_PRIVATE)
@@ -72,9 +78,13 @@ internal object SpeechModel {
      * rather than load another: loading is what gets the keyboard's process killed. */
     private const val SHORT_OF_MEMORY = 300_000_000L
 
+    /** Debug builds only: core ratings that stand in for the kernel's, so an emulator (which rates none) can take the
+     * pinned branch once. MainActivity sets it from `--es cpu_capacity 300,300,1024,1024` before anything reads them. */
+    @Volatile var capacityOverride: List<Int?>? = null
+
     /** The kernel's cpu_capacity for each core, or null for one it doesn't rate (an emulator's). */
     private val capacities: List<Int?> by lazy {
-        (0 until Runtime.getRuntime().availableProcessors()).map {
+        capacityOverride?.takeIf { BuildConfig.DEBUG } ?: (0 until Runtime.getRuntime().availableProcessors()).map {
             runCatching { File("/sys/devices/system/cpu/cpu$it/cpu_capacity").readText().trim().toInt() }.getOrNull()
         }
     }
@@ -91,6 +101,18 @@ internal object SpeechModel {
     /** The cores [threads] counts, for the pool the model keeps ([open]): 0 when Hex can't tell them apart. */
     internal val poolMask: Long by lazy { fastCoreMask(capacities) }
 
+    /** Where dictation's threads are kept, for Labs › Diagnostics: the loaded model's pool (-1 for none, 0 for any core,
+     * else a bit per core), or, before a model loads, where its pool would be (the same check, the kernel asked). */
+    @Synchronized fun dictationCores(): Long =
+        (if (handle != 0L) Whisper.poolCores(handle) else -1L).takeIf { it >= 0 } ?: Whisper.usableCores(poolMask, threads)
+
+    /** The debug ratings standing in for the kernel's, or null (always null outside debug builds). */
+    val debugRatings: List<Int?>? get() = capacityOverride?.takeIf { BuildConfig.DEBUG }
+
+    /** Dictation's pool, made on the calling thread (the transcription thread) when the model has none, as after the
+     * speed test, which leaves none of its own behind. A no-op when it is already there. */
+    private fun ensurePool() { if (handle != 0L) Whisper.threadPool(handle, threads, poolMask) }
+
     /** Models opened since the process started (today's or the faster one), so a caller can tell whether a load read one. */
     private var opened = 0L
 
@@ -100,17 +122,17 @@ internal object SpeechModel {
 
     @Synchronized fun prepare(app: Context, engine: Engine): Boolean {
         val before = opened
-        if (engine == Engine.Standard || openEnglish(app) != null) load(app)
+        if (engine == Engine.Standard || openEnglish(app) != null) { load(app); ensurePool() }
         keep()
         return opened != before
     }
 
     /** A dictation decode's times for Labs › Diagnostics: its start and end (System.nanoTime), the process's processor
      * time over it (-1: unreadable), whisper.cpp's timings when today's model ran, copied before the speed test can
-     * replace them, whether it loaded a model itself, the model that wrote the text and the threads it ran on. Only
-     * [decode] writes it; the speed test's [measure] never does. */
+     * replace them, whether it loaded a model itself, the model that wrote the text, the threads it ran on and the language
+     * Labs › Automatic listens for the language chose. Only [decode] writes it; the speed test's [measure] never does. */
     class Spent(val job: Long, val startedAt: Long, val endedAt: Long, val cpuMs: Long, val timings: LongArray?, val loaded: Boolean,
-                val ran: RanOn = RanOn.Standard, val threads: Int = 0)
+                val ran: RanOn = RanOn.Standard, val threads: Int = 0, val choice: LanguageChoice? = null)
     @Volatile private var spent: Spent? = null
     fun spent(job: Long) = spent?.takeIf { it.job == job }
     private fun cpuMs() = runCatching { android.os.Process.getElapsedCpuTime() }.getOrDefault(-1L)
@@ -129,15 +151,26 @@ internal object SpeechModel {
         decodeAt = 0L; decodeCpu = -1L; whisperRan = false
         val decoded = transcribe(engineFor(options), pcm, count, { abandoned == job },
             english = { audio, n -> openEnglish(app) ?: decodeEnglish(app, audio, n, options.recognitionHints, job) },
-            standard = { audio, n -> decodeStandard(app, audio, n, options.spoken.code, options.translate,
+            standard = { audio, n -> decodeStandard(app, audio, n, options.languages.joinToString(",") { it.code }, options.translate,
                 whisperPrompt(options.recognitionHints), job) })
         val ended = System.nanoTime()
         val started = if (decodeAt != 0L) decodeAt else ended
         val processor = cpuMs().let { if (it < 0 || decodeCpu < 0) -1L else it - decodeCpu }
+        val choice = languageChoice(options.candidates)
         spent = Spent(job, started, ended, processor, if (whisperRan) runCatching { Whisper.timings() }.getOrNull() else null,
-            opened != before, decoded.ran, threads)
+            opened != before, decoded.ran, threads, choice)
         keep()
-        return decoded
+        return decoded.copy(choice = choice)
+    }
+
+    /** What Labs › Automatic listens for the language chose this decode, read from hexspeech.cpp: null with the lab off
+     * (no [candidates]), or when today's model didn't run or chose nothing (it failed first); one candidate is no choice. */
+    private fun languageChoice(candidates: List<DictationLanguage>): LanguageChoice? {
+        if (candidates.size <= 1) return candidates.firstOrNull()?.let { LanguageChoice(candidates, 0, null) }
+        val made = if (whisperRan) runCatching { Whisper.language() }.getOrNull() else null
+        val chosen = made?.takeIf { it.size >= 2 + candidates.size }?.get(0)?.toInt() ?: return null
+        if (chosen !in candidates.indices) return null
+        return LanguageChoice(candidates, chosen, candidates.indices.map { made[2 + it] / 1e6 }, made[1])
     }
 
     private fun decodeEnglish(app: Context, pcm: ShortArray, count: Int, vocabulary: List<String>, job: Long): EnglishResult {
@@ -151,6 +184,13 @@ internal object SpeechModel {
                     Log.w("HexSpeech", "sentence ends skipped: ${e.javaClass.simpleName}")
                     decoded.substringBefore('\n')
                 }
+            }?.let { text ->
+                try {
+                    SpokenNumbers.digits(text, vocabulary)
+                } catch (e: Exception) {
+                    Log.w("HexSpeech", "numbers as digits skipped: ${e.javaClass.simpleName}")
+                    text
+                }
             }?.trim()
             ?.let(EnglishResult::Text) ?: EnglishResult.Failed
     }
@@ -159,11 +199,12 @@ internal object SpeechModel {
     private var englishWords: TypingModel? = null
     private fun lowercaseEnglish(app: Context, word: String): Boolean {
         val model = englishWords ?: TypingModel.asset(app.assets, "en").also { englishWords = it }
-        return model.index(word) >= 0 && (model.capitals?.percent(word) ?: -1) < 0
+        return model.index(word) >= 0 && (model.capitals?.percent(word) ?: -1) < 0 && model.spellings?.of(word) == null
     }
 
     private fun decodeStandard(app: Context, pcm: ShortArray, count: Int, language: String, translate: Boolean, prompt: String?, job: Long): String? {
         val small = load(app)
+        ensurePool()
         decodeStarts()
         // whisper.cpp's timings belong to this decode only once one ran; with no model they are an earlier one's.
         if (handle != 0L) whisperRan = true
@@ -179,12 +220,15 @@ internal object SpeechModel {
     /** Labs › Diagnostics' speed test: decodes [pcm] as English on [threads] threads, as a dictation does, the model
      * already loaded, and returns the text and whisper.cpp's timings, or null when it failed. [pool] threads are kept
      * ready with the model for this decode, on the cores [mask] names (0: any core), or none (0 threads: new ones for
-     * every graph, ggml's default). The model keeps dictation's own pool afterwards. */
+     * every graph, ggml's default). Each run makes its own pool on the calling thread (the test's), so its workers take
+     * that thread's name, which is how the core sampler finds them, and frees it afterwards: no worker the test made,
+     * pinned or not, outlives the run, and dictation makes its own pool again on its own thread when it next starts. */
     @Synchronized fun measure(app: Context, pcm: ShortArray, threads: Int, pool: Int, mask: Long, job: Long): Measured? {
         val small = load(app)
         if (handle == 0L) return null
         try {
-            if (!Whisper.threadPool(handle, pool, if (pool > 0) mask else 0)) return null
+            Whisper.threadPool(handle, 0, 0)
+            if (pool > 0 && !Whisper.threadPool(handle, pool, mask)) return null
             val cpu = android.os.Process.getElapsedCpuTime()
             val started = System.nanoTime()
             val bytes = Whisper.decode(handle, small, pcm, pcm.size, threads, "en", false, null, job)
@@ -195,8 +239,9 @@ internal object SpeechModel {
             return if (bytes == null || timings == null) null
                 else Measured(small, wall, processor, timings, bytes.decodeToString().trim())
         } finally {
-            // Whatever the decode did, the model gets dictation's pool back, never this run's or none.
-            Whisper.threadPool(handle, SpeechModel.threads, poolMask)
+            // This run's pool goes, whatever the decode did: its workers exit (they were pinned on a fast-cores run), and the
+            // thread that measured had its own affinity put back by decode. Dictation's next start makes its pool again.
+            Whisper.threadPool(handle, 0, 0)
         }
     }
     /** Labs › Diagnostics' speed test with Faster English dictation's model, as an English dictation with that switch on
@@ -299,10 +344,17 @@ internal object Whisper {
     external fun abort(job: Long)
     /** The last decode's timings, for Labs › Diagnostics (hexspeech.cpp says what each is). */
     external fun timings(): LongArray?
+    /** What the last decode chose among the languages it was given (hexspeech.cpp says what each value is). */
+    external fun language(): LongArray?
     /** Keeps [threads] worker threads ready with the model [handle] for its decodes, or none (0, ggml's default: new
      * threads for every graph), on the cores [fastCores] has a bit for (0: no restriction, and also what a mask leaves
      * fewer cores than [threads] of). The pool is freed with the model. */
     external fun threadPool(handle: Long, threads: Int, fastCores: Long): Boolean
     /** The file this library loaded from, for Labs › Diagnostics. */
     external fun library(): String?
+    /** The cores of [fast] a pool of [threads] would be kept on from this thread: 0 (any core) when fewer than [threads]
+     * are usable or the kernel refuses to pin to them. */
+    external fun usableCores(fast: Long, threads: Int): Long
+    /** The cores model [handle]'s pool is kept on: -1 for no pool, 0 for any core. */
+    external fun poolCores(handle: Long): Long
 }

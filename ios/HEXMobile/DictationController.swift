@@ -49,11 +49,15 @@ final class DictationController {
 
     var transcriber: any LocalTranscribing
     let transcriberFactory: () async -> any LocalTranscribing
-    /// Experiments › Multilingual model (Parakeet): its download, beside the engine Hex
+    /// Settings › Dictation › Model: Multilingual: its download, beside the engine Hex
     /// dictates with until it's ready.
     @ObservationIgnored let multilingualDownload: ParakeetUltraDownload
+    /// Whether Settings › Dictation › Model's downloads may run: Wi-Fi, or Use mobile data.
+    @ObservationIgnored let downloadNetwork: SpeechModelDownloadNetwork
     private let cleaner: (any TranscriptCleaning)?
     private let cleanupSettings: AppleIntelligenceCleanupSettings
+    private let cleanupV2: any CleanupV2Cleaning
+    private let cleanupV2Settings: CleanupV2Settings
     private let customVocabularySettings: CustomVocabularySettings
     private let lowercaseSettings: DictationLowercaseSettings
     private let listSettings: DictationListSettings
@@ -161,6 +165,9 @@ final class DictationController {
     var languageNotice: String?
     /// The language to offer (BCP 47) when the one chosen can't be dictated here yet.
     var languageOffer: String?
+    /// What Home says beside the offer's Use <language> button
+    /// (`SpeechModelUnavailable.lineBesideOffer`).
+    var languageOfferLine: String?
     private let languageSettings: LanguageSettings
     var modelPreparation = ModelPreparationProgress(
         fractionCompleted: 0,
@@ -190,6 +197,8 @@ final class DictationController {
         autoPrepareOnInit: Bool = true,
         cleaner: (any TranscriptCleaning)? = nil,
         cleanupSettings: AppleIntelligenceCleanupSettings = AppleIntelligenceCleanupSettings(),
+        cleanupV2: any CleanupV2Cleaning = CleanupV2Engine.shared,
+        cleanupV2Settings: CleanupV2Settings = CleanupV2Settings(),
         customVocabularySettings: CustomVocabularySettings = CustomVocabularySettings(),
         lowercaseSettings: DictationLowercaseSettings = DictationLowercaseSettings(),
         listSettings: DictationListSettings = DictationListSettings(),
@@ -201,7 +210,8 @@ final class DictationController {
         typingJournalSettings: TypingJournalSettings = TypingJournalSettings(),
         learnedDictationCorrections: (@MainActor (String?) -> [DictationCorrection])? = nil,
         languageSettings: LanguageSettings = LanguageSettings(),
-        multilingualDownload: ParakeetUltraDownload? = nil
+        multilingualDownload: ParakeetUltraDownload? = nil,
+        downloadNetwork: SpeechModelDownloadNetwork? = nil
     ) {
         // Before anything reads them: Parakeet's files live in the App Group now.
         SpeechModelStore.moveLegacyDownloads()
@@ -214,8 +224,11 @@ final class DictationController {
         self.transcriber = initialTranscriber
         self.transcriberFactory = transcriberFactory ?? Self.defaultTranscriber
         self.multilingualDownload = multilingualDownload ?? ParakeetUltraDownload()
+        self.downloadNetwork = downloadNetwork ?? .shared
         self.cleaner = cleaner
         self.cleanupSettings = cleanupSettings
+        self.cleanupV2 = cleanupV2
+        self.cleanupV2Settings = cleanupV2Settings
         self.customVocabularySettings = customVocabularySettings
         self.lowercaseSettings = lowercaseSettings
         self.listSettings = listSettings
@@ -245,8 +258,14 @@ final class DictationController {
         wireAudioCallbacks()
         wireSystemIntentBus()
         self.multilingualDownload.onDownloaded = { [weak self] in
+            self?.downloadNetwork.forgetMobileData(for: .multilingual)
             self?.syncMultilingualParakeet()
         }
+        // Settings › Dictation › Model: Multilingual downloads by itself only on Wi-Fi, as English does.
+        let network = self.downloadNetwork
+        let download = self.multilingualDownload
+        download.mayDownload = { network.mayDownload(.multilingual) }
+        network.observe { [weak download] _ in download?.connectionChanged() }
         if autoPrepareOnInit {
             // At launch no dictation is running, so any Hex Live Activity is left over.
             liveActivity.endImmediately()
@@ -307,6 +326,12 @@ final class DictationController {
         let oldPhase = phase
         fixturePhase = fixture
         didTransitionPhase(from: oldPhase)
+    }
+
+    /// Snapshot scenes: the dictation language the fixture stored, without preparing a model
+    /// for it (Settings › Dictation would otherwise prepare one as it appears).
+    func applyFixtureDictationLanguage() {
+        dictationLanguage = languageSettings.dictationLanguage
     }
 
     func setWarmSession(_ newSession: Session, remaining explicitRemaining: TimeInterval? = nil) {
@@ -583,7 +608,7 @@ final class DictationController {
         }
 
         switch request {
-        case .setup, .translationSettings, .pasteSettings:
+        case .setup, .translationSettings, .pasteSettings, .home:
             break
 
         case .startSession:
@@ -774,8 +799,13 @@ final class DictationController {
         transcriptionTask = nil
         let effectiveStyle = styleOverride ?? style
         let usesCleanup = cleanupSettings.isEnabled
+        let usesCleanupV2 = cleanupV2Settings.isEnabled && cleanupV2.isAvailable
         let language = transcriptionLanguageID
-        CleanupTagger.prepareIfEnabled(style: effectiveStyle, language: language)
+        if usesCleanupV2 && effectiveStyle != .verbatim && SpeechLanguagePicker.isEnglish(language) {
+            cleanupV2.prepare()
+        } else {
+            CleanupTagger.prepareIfEnabled(style: effectiveStyle, language: language)
+        }
         let preferences = DictationPipeline.Preferences.current(
             style: effectiveStyle,
             vocabulary: customVocabularySettings,
@@ -836,6 +866,7 @@ final class DictationController {
                     keyboardJobID: keyboardJobID,
                     preferences: preferences,
                     usesCleanup: usesCleanup,
+                    usesCleanupV2: usesCleanupV2,
                     sharesHeard: sharesHeard,
                     copyToPasteboard: copyToPasteboard,
                     language: language
@@ -923,7 +954,15 @@ final class DictationController {
                     preferences: session.preferences,
                     language: session.language
                 )
-                let stages = await pipeline.run(rawText) { tagged in
+                let stages = await pipeline.run(
+                    rawText,
+                    cleanupOverride: session.usesCleanupV2 ? { spelled in
+                        await self.cleanupV2.clean(
+                            spelled,
+                            protectedTerms: session.preferences.recognitionHints
+                        )
+                    } : nil
+                ) { tagged in
                     await self.cleanedTranscriptIfEnabled(tagged, session: session)
                 }
                 let translated = stages.translated
@@ -933,6 +972,9 @@ final class DictationController {
                 let formatted = stages.formatted
                 self.recordingDuration = 0
                 self.transcript = formatted
+                if keyboardJobID == nil && !formatted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.keyboardBridge.recordSuccessfulDictation()
+                }
                 if session.copyToPasteboard && !formatted.isEmpty {
                     UIPasteboard.general.string = formatted
                     KeyboardClipboardTracker().markOwnedCopy()
@@ -953,7 +995,7 @@ final class DictationController {
                             raw: rawText,
                             fixed: stages.fixed,
                             spelled: stages.spelled,
-                            tagged: CleanupTaggerSettings().isEnabled && session.preferences.style != .verbatim ? stages.tagged : nil,
+                            tagged: (CleanupTaggerSettings().isEnabled || session.usesCleanupV2) && session.preferences.style != .verbatim ? stages.tagged : nil,
                             cleaned: session.usesCleanup && session.preferences.style != .verbatim ? stages.cleaned : nil,
                             translated: translated,
                             formatted: formatted

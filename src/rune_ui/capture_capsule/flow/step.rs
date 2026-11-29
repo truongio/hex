@@ -172,10 +172,6 @@ impl Flow {
                 what,
                 why: why.as_deref().and_then(plain_reason),
             },
-            (Phase::Recording { discard_until, .. }, Input::Chips) => Phase::Recording {
-                chips_until: Some(now + tuning::get().chips_open_s),
-                discard_until,
-            },
             (
                 Phase::Recording {
                     chips_until,
@@ -237,27 +233,25 @@ impl Flow {
                 why: plain_reason(&why),
             },
             (Phase::Routed(routed), Input::Refined(route)) if !routed.taken_back => {
-                Phase::Routed(routes::refine(routed, route, now, self.suggest_on_route))
+                let arrows = self.arrows_for(&route);
+                Phase::Routed(routes::refine(
+                    routed,
+                    route,
+                    now,
+                    self.suggest_on_route,
+                    arrows,
+                ))
             }
             (_, Input::Routed(route)) => {
-                // In the default List flow, finished capsules stay compact
-                // (`Copied [→ ACME ⌄] ✕` with a suggestion, or `Annotation copied
-                // [Paste] ✕` without one) until `⌄` or `Send to…` is clicked.
-                // Experimental flows (Toast, MenuBar, Cursor, Notch) keep
-                // auto-opening their suggestions.
-                let suggests = self.suggest_on_route
-                    && tuning::get().flow != CapsuleFlow::List
-                    && !matches!(
-                        route,
-                        Route::Rule { .. }
-                            | Route::ResolvingRule { .. }
-                            | Route::Unreachable { .. }
-                    )
-                    && sections(&route) != (&[][..], &[][..]);
+                // Finished capsules stay compact (`Copied [→ ACME ⌄] ✕` with a
+                // suggestion, or `Annotation copied [Paste] ✕` without one)
+                // until `⌄` or `Send to…` is clicked. Labs › Arrow keys pick a
+                // session opens the top sessions instead.
+                let open = self.arrows_for(&route);
                 Phase::Routed(Routed {
                     route,
                     at: now,
-                    open: suggests.then(Open::suggesting),
+                    open,
                     taken_back: false,
                     already_with: None,
                     taken_from: None,
@@ -271,14 +265,47 @@ impl Flow {
             {
                 Phase::Routed(routed)
             }
-            // The capture shortcut over the suggestions searches every
-            // session; in the search it records anew, which the listener
-            // does itself.
+            // The capture shortcut over a compact finished capsule or open
+            // suggestions opens session search; once search is already open it
+            // records anew, which the listener does itself.
             (Phase::Routed(routed), Input::Record)
-                if routed.open.as_ref().is_some_and(|open| !open.typing) =>
+                if routed.open.as_ref().is_some_and(|open| !open.typing)
+                    || routed.compact_searchable() =>
             {
                 self.phase = Phase::Routed(routed);
                 return self.step(Input::OpenList, now);
+            }
+            (phase @ Phase::Queued { .. }, Input::Record) => {
+                self.phase = phase;
+                return self.step(Input::OpenList, now);
+            }
+            (
+                Phase::Queued {
+                    to, session, back, ..
+                },
+                Input::OpenList,
+            ) => {
+                let route = back.unwrap_or_else(|| Route::Nothing {
+                    recent: vec![
+                        Dest::new(to.clone(), tr("queued")).session(session.unwrap_or(to)),
+                    ],
+                });
+                let mut routed = Routed {
+                    route,
+                    at: now,
+                    open: Some(Open {
+                        typing: true,
+                        ..Open::suggesting()
+                    }),
+                    taken_back: false,
+                    already_with: None,
+                    taken_from: None,
+                    delivered: false,
+                    sending: false,
+                    queued: true,
+                };
+                clamp(&mut routed);
+                Phase::Routed(routed)
             }
             (Phase::Routed(mut routed), Input::OpenList) => {
                 match &mut routed.open {
@@ -382,6 +409,7 @@ impl Flow {
                 if let Some(open) = &mut routed.open {
                     *open = Open {
                         shift: open.shift,
+                        arrows: open.arrows,
                         ..Open::suggesting()
                     };
                 }
@@ -390,10 +418,10 @@ impl Flow {
             // Taken back, folding it starts its hold: it leaves like any
             // finished capsule, and Send to… brings it back.
             (Phase::Routed(mut routed), Input::ClickAway) if !self.hovered => {
-                if routed.taken_back {
-                    routed.at = now;
-                }
                 if routed.open.take().is_some() {
+                    if routed.taken_back {
+                        routed.at = now;
+                    }
                     self.fold_hold(now);
                 }
                 Phase::Routed(routed)
@@ -425,7 +453,10 @@ impl Flow {
             // Escape only reaches an open list; it folds it. It never takes
             // a send back: that is the Undo button's.
             (Phase::Routed(mut routed), Input::Escape)
-                if routed.open.as_ref().is_some_and(|open| open.typing) =>
+                if routed
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| open.typing || open.arrows) =>
             {
                 if routed.open.take().is_some() {
                     self.fold_hold(now);

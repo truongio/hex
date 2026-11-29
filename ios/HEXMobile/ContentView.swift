@@ -1,3 +1,4 @@
+import StoreKit
 import SwiftUI
 import UIKit
 
@@ -34,6 +35,7 @@ struct ContentView: View {
     }
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.requestReview) private var requestReview
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var dictation: DictationController
@@ -41,6 +43,9 @@ struct ContentView: View {
     @Binding var showSetup: Bool
     /// A settings page the keyboard asked for (`KeyboardLaunchRequest.translationSettings`).
     var openPage: Binding<SettingsPage?> = .constant(nil)
+    /// Goes up by one at each Open Hex from the keyboard's Hex key menu
+    /// (`KeyboardLaunchRequest.home`): Settings closes back to Home.
+    var homeRequests = 0
     @State private var setupMonitor = KeyboardSetupMonitor()
     @State private var keyboardSpeech = KeyboardSpeechPreparation()
     @State private var onboardingPage = OnboardingProgress.launchPage
@@ -48,6 +53,8 @@ struct ContentView: View {
     /// Settings › Dictation opened from the speech model card: it starts at that card's row.
     @State private var dictationOpensAtSpeechModel = false
     @State private var showAcknowledgements = false
+    /// What's new, open over Home: once after an update (WhatsNew), or from its row.
+    @State private var whatsNew: WhatsNewRelease?
     /// Whether Hex went to the background, so only a real return starts the keyboard's check over.
     @State private var keyboardCheckWasInBackground = false
 
@@ -179,9 +186,38 @@ struct ContentView: View {
             settingsPath = [page]
             openPage.wrappedValue = nil
         }
+        .onChange(of: homeRequests) { _, _ in
+            settingsPath = []
+        }
         .tint(HexTheme.textBase)
         .sheet(isPresented: $showSetup) {
             SetupSheet(dictation: dictation, monitor: setupMonitor, keyboardSpeech: keyboardSpeech)
+        }
+        .sheet(item: $whatsNew) { release in
+            WhatsNewSheet(release: release)
+        }
+        // A moment after Home comes to the front, so a link that opened Hex (the keyboard, a
+        // words file) has arrived first; then only over Home itself, with nothing being dictated.
+        .task(id: scenePhase) {
+            guard scenePhase == .active, WhatsNew.dueAtLaunch != nil, !WhatsNew.shownThisLaunch else { return }
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let release = WhatsNew.shows(WhatsNew.dueAtLaunch, at: whatsNewMoment) else { return }
+            showWhatsNew(release)
+        }
+        // Gently invoke Apple's native StoreKit review sheet only in the container app,
+        // after setup is complete and >= 10 successful dictations, yielding to What's new.
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            let version = ReviewPrompt.currentAppVersion
+            guard ReviewPrompt.shouldPrompt(
+                dictationCount: dictation.keyboardBridge.successfulDictationCount,
+                currentVersion: version,
+                at: reviewPromptMoment
+            ) else { return }
+            ReviewPrompt.recordPrompted(version: version)
+            requestReview()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -200,6 +236,40 @@ struct ContentView: View {
         .onChange(of: settingsPath) { _, path in
             if path.isEmpty { dictationOpensAtSpeechModel = false }
         }
+    }
+
+    private var whatsNewMoment: WhatsNewMoment {
+        let busy: Set<AppStageMode> = [.recording, .transcribing, .permission]
+        return WhatsNewMoment(
+            openedByLink: WhatsNew.openedByLink,
+            shownThisLaunch: WhatsNew.shownThisLaunch,
+            setupSheet: showSetup,
+            settingsPage: !settingsPath.isEmpty,
+            presenting: whatsNew != nil || WhatsNew.somethingIsPresented,
+            dictationBusy: busy.contains(appStageMode),
+            active: scenePhase == .active
+        )
+    }
+
+    private var reviewPromptMoment: ReviewPromptMoment {
+        let busy: Set<AppStageMode> = [.recording, .transcribing, .preparing, .permission]
+        return ReviewPromptMoment(
+            openedByLink: WhatsNew.openedByLink,
+            setupComplete: onboardingPage == nil && setupStepsLeft == 0,
+            setupSheet: showSetup,
+            settingsPage: !settingsPath.isEmpty,
+            presenting: whatsNew != nil || showAcknowledgements || WhatsNew.somethingIsPresented,
+            dictationBusy: busy.contains(appStageMode),
+            active: scenePhase == .active,
+            isSnapshot: OnboardingFixture.isSnapshot && !ReviewPrompt.snapshotShows
+        )
+    }
+
+    /// Marked seen as it shows, from the launch or the row.
+    private func showWhatsNew(_ release: WhatsNewRelease) {
+        WhatsNew.shownThisLaunch = true
+        if !OnboardingFixture.isSnapshot { WhatsNew.markSeen(release) }
+        whatsNew = release
     }
 
     private var setupIsShowing: Bool {
@@ -225,18 +295,23 @@ struct ContentView: View {
                 }
 
                 if case .failed(let message) = dictation.phase {
-                    errorBanner(message, offer: dictation.languageOffer)
+                    // Beside Use English, without "Try English.", which the button says.
+                    errorBanner(
+                        dictation.languageOffer == nil ? message : dictation.languageOfferLine ?? message,
+                        offer: dictation.languageOffer
+                    )
                         .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 } else if let notice = dictation.languageNotice {
                     noticeBanner(notice)
                         .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 }
 
-                // Experiments › Multilingual model: its download or load, beside dictation.
+                // Settings › Dictation › Model: Multilingual: its download or load, beside dictation.
                 MultilingualModelStatus(
                     download: dictation.multilingualDownload,
                     retry: { dictation.retryMultilingualParakeet() },
-                    turnOff: { dictation.turnOffMultilingualParakeet() }
+                    turnOff: { dictation.turnOffMultilingualParakeet() },
+                    useMobileData: { dictation.useMobileDataForMultilingualParakeet() }
                 )
 
                 SpeechModelHomeCard(download: KeyboardParakeetDownload.shared, open: {
@@ -288,6 +363,17 @@ struct ContentView: View {
                         SettingsLinkLabel(title: String(localized: "Run setup again"), icon: "arrow.counterclockwise")
                     }
                     .buttonStyle(.plain)
+
+                    if let release = WhatsNew.current {
+                        SettingsDivider(leading: 50)
+
+                        Button {
+                            showWhatsNew(release)
+                        } label: {
+                            SettingsLinkLabel(title: String(localized: "What's new"), icon: "newspaper")
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
 
                 // The privacy policy link App Review 5.1.1(i) asks for, with support and the
@@ -315,6 +401,26 @@ struct ContentView: View {
                     SettingsDivider(leading: 50)
 
                     Button {
+                        openURL(HexLinks.appStoreReview)
+                    } label: {
+                        SettingsLinkLabel(title: String(localized: "Rate Hex on the App Store"), icon: "star", trailingIcon: "arrow.up.right")
+                    }
+                    .buttonStyle(.plain)
+
+                    SettingsDivider(leading: 50)
+
+                    // Desktop Hex, beside the App Store row, so iPhone users find the Mac,
+                    // Windows and Linux app and its Meetings.
+                    Button {
+                        openURL(HexLinks.site)
+                    } label: {
+                        SettingsLinkLabel(title: String(localized: "Hex for Mac, Windows & Linux"), icon: "desktopcomputer", trailingIcon: "arrow.up.right")
+                    }
+                    .buttonStyle(.plain)
+
+                    SettingsDivider(leading: 50)
+
+                    Button {
                         showAcknowledgements = true
                     } label: {
                         SettingsLinkLabel(title: String(localized: "Acknowledgements"), icon: "doc.text")
@@ -338,6 +444,7 @@ struct ContentView: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)
+        .defaultScrollAnchor(SettingsSnapshotFixture.scrollsToEnd ? .bottom : .top)
         .background(HexTheme.bgDeep.ignoresSafeArea())
     }
 

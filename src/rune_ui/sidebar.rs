@@ -63,24 +63,19 @@ pub(super) enum Pane {
     /// The old per-app editor, in the sidebar while Labs › Modes editor is on
     /// (the `--snap` scenes render it directly).
     Modes,
-    /// Recorded calls and their settings, or the opt-in (macOS beta).
+    /// Recorded calls and their settings, or the setup screen while off.
     Meetings,
     History,
-    /// The shots and recordings Labs › Screenshots saved (macOS, while
-    /// it's on).
-    #[cfg(hex_capture)]
-    Captures,
-    /// Annotate (Scrawl's captures inside Hex): the switch, shortcuts,
-    /// permission, transcriber, folder, retention, and Scrawl's own app.
-    /// Dev builds, macOS and Linux only.
+    /// Annotate (Scrawl's captures inside Hex): past annotations (or captures
+    /// when Labs › Screenshots is on) and its settings, switched in the header.
     #[cfg(hex_capture)]
     Annotate,
     /// The Hex Microphone's driver, tuning, and try-it demo (macOS, while
     /// its Labs toggle is on).
     VoiceFilter,
-    /// The dictation indicator's tuning scene (Playground only).
+    /// The dictation indicator's tuning scene (dev scene only).
     HudLab,
-    /// Legacy event-log inspector scene (Playground only).
+    /// Legacy event-log inspector scene (scene only).
     Activity,
     WhatsNew,
 }
@@ -94,8 +89,6 @@ impl Pane {
         Pane::Meetings,
         Pane::History,
         #[cfg(hex_capture)]
-        Pane::Captures,
-        #[cfg(hex_capture)]
         Pane::Annotate,
         Pane::VoiceFilter,
         Pane::HudLab,
@@ -108,16 +101,16 @@ impl Pane {
             Pane::HudLab | Pane::Activity => false,
             // Labs › Modes editor; scenes render the pane without the lab.
             Pane::Modes => ui.settings.labs.modes_editor,
-            Pane::Meetings => caps.meetings && meetings::available(ui),
+            // An ordinary item on every OS even while off: the pane itself
+            // offers to turn it on. Hidden only when an organization locks it.
+            Pane::Meetings => {
+                caps.meetings
+                    && !crate::policy::Policy::current().locks(crate::policy::Lock::Meetings)
+            }
             // On from Labs (dev builds), or while its driver is installed.
             Pane::VoiceFilter => caps.fun && fun::running(ui),
             #[cfg(hex_capture)]
             Pane::Annotate => ui.platform.scrawl.is_some(),
-            // The Lab turns on only on macOS.
-            #[cfg(all(target_os = "macos", hex_capture))]
-            Pane::Captures if ui.history.unified.enabled => false,
-            #[cfg(hex_capture)]
-            Pane::Captures => ui.settings.labs.screenshots,
             _ => true,
         }
     }
@@ -128,8 +121,6 @@ impl Pane {
             Pane::Output => tr("Output"),
             Pane::Modes => tr("Modes"),
             Pane::History => tr("History"),
-            #[cfg(hex_capture)]
-            Pane::Captures => tr("Captures"),
             Pane::Meetings => tr("Meetings"),
             #[cfg(hex_capture)]
             Pane::Annotate => tr("Annotate"),
@@ -146,8 +137,6 @@ impl Pane {
             Pane::Output => "nav-output",
             Pane::Modes => "nav-modes",
             Pane::History => "nav-history",
-            #[cfg(hex_capture)]
-            Pane::Captures => "nav-captures",
             Pane::Meetings => "nav-meetings",
             #[cfg(hex_capture)]
             Pane::Annotate => "nav-annotate",
@@ -164,8 +153,6 @@ impl Pane {
             Pane::Output => &OUTPUT_ICON,
             Pane::Modes => &MODES_ICON,
             Pane::History => &HISTORY_ICON,
-            #[cfg(hex_capture)]
-            Pane::Captures => &captures::CAPTURES_ICON,
             Pane::Meetings => &MEETINGS_ICON,
             #[cfg(hex_capture)]
             Pane::Annotate => &SCRAWL_ICON,
@@ -182,12 +169,12 @@ impl Pane {
 const SIDEBAR_TOP: f32 = if cfg!(target_os = "macos") {
     40.0
 } else {
-    12.0
+    20.0
 };
 
 /// Sidebar rows follow OpenCode Desktop's settings navigation: 28 pt rows
 /// with a 4 pt gap, so each row's highlight stays its own.
-pub(super) const NAV_ROW_HEIGHT: f32 = 28.0;
+pub(super) const NAV_ROW_HEIGHT: f32 = METRICS.row_h_compact;
 pub(super) const NAV_ROW_GAP: f32 = 4.0;
 
 /// On macOS the sidebar and the pane header stand in for the title bar the
@@ -206,7 +193,7 @@ pub(super) fn title_bar(element: El) -> El {
 pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Vec<El>) -> El {
     title_bar(row())
         .key("pane-header")
-        .h(52.0)
+        .h(METRICS.header_h)
         .px(METRICS.gutter)
         .gap(8.0)
         .center_y()
@@ -215,7 +202,7 @@ pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Ve
                 .key("pane-title")
                 .role("heading")
                 .level(1)
-                .font(p.k.ty.body_medium)
+                .font(p.title())
                 .color(p.text())
                 .shrink()
                 .truncate(),
@@ -223,6 +210,16 @@ pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Ve
         .children(switch.map(|switch| switch.ml(8.0)))
         .child(el().key("header-spacer").grow(1.0))
         .children(actions)
+}
+
+/// The hairline under the pane header, full bleed across the panel, so
+/// every pane's body starts under the same rule and a split's divider runs
+/// up to meet it.
+pub(super) fn pane_header_rule(p: Paint) -> El {
+    el().key("header-rule")
+        .h(p.hair)
+        .fill(p.k.c.border_weak)
+        .a11y_hidden()
 }
 
 pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
@@ -236,7 +233,6 @@ pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
             NAV_ROW_GAP / 2.0,
         ));
     }
-    nav = nav.children(labs::playground_nav(ui, p));
     nav = nav.child(labs::nav(ui, p));
     // Pinned to the foot of the list, but still reached by Down from Labs.
     nav = nav.child(el().key("spacer").grow(1.0)).child(nav_slot(
@@ -253,8 +249,7 @@ pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
         .h_full()
         .pt(SIDEBAR_TOP - NAV_ROW_GAP / 2.0)
         .pb(12.0)
-        .pl(10.0)
-        .pr(6.0)
+        .px(8.0)
         .child(nav.grow(1.0))
         .child(footer(ui, p))
 }
@@ -454,7 +449,7 @@ fn version_line(ui: &Ui, p: Paint, version: El) -> El {
                 .px(6.0)
                 .gap(4.0)
                 .center_y()
-                .radius(8.0)
+                .radius(p.k.radius.lg)
                 .border(p.hair.max(0.5), c.border_muted)
                 .child(
                     controls::status_dot(c.text_faint)

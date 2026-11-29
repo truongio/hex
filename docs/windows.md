@@ -1,7 +1,7 @@
-# Windows Beta
+# Windows
 
-The Windows port is a beta with a Rune desktop app (a tray process; see
-[The app](#the-app)), WASAPI capture,
+The Windows build is a Rune desktop app (a tray process; see
+[The app](#the-app)), with WASAPI capture,
 local `transcribe.cpp` transcription, a global shortcut, and generation-safe
 automatic paste. Its daily-use surface includes live microphone, model, and
 shortcut settings, Hold, Tap, and double-tap shortcut modes, Paste Last
@@ -304,7 +304,6 @@ hex app
   `ThemeChanged` when the OS theme actually changed. The subclass removes
   itself when the window is destroyed.
 - Without a tray (creation failed) closing the window quits Hex.
-  See the [single-process plan](plans/single-process.md#windows-under-rune).
 
 **This app has never run on Windows.** Earlier releases shipped a GPUI app
 that a person did run; that app is gone, and the Rune app replaces it in the

@@ -381,11 +381,6 @@ pub(super) const KEYS: &[Key] = &[
          started by hand watches the one call app on the microphone when it starts",
     ),
     key(
-        "labs.playground",
-        Kind::Bool,
-        "Labs: the scene and story browser in the window",
-    ),
-    key(
         "labs.vocabulary_files",
         Kind::Bool,
         "Labs: import vocabulary terms from a CSV file in the Vocabulary sheet, and export the list as one",
@@ -475,6 +470,16 @@ pub(super) const KEYS: &[Key] = &[
         "labs.neutral_voice",
         Kind::Bool,
         "Labs: rewrite dictations in chosen modes into plain, neutral wording on this Mac, so your writing style doesn't show (macOS)",
+    ),
+    key(
+        "labs.cleanup_tagger",
+        Kind::Bool,
+        "Labs: remove ums, repeated words, false starts, and spoken self-corrections from English dictations with a small model on this Mac that only removes words; turning it on downloads the 26 MB model at the next dictation (macOS)",
+    ),
+    key(
+        "labs.cleanup_tagger_v2",
+        Kind::Bool,
+        "Labs: clean up English dictations with the next cleanup tagger in place of labs.cleanup_tagger; it also writes spoken numbers, emails, and links as text, and reads its model from the cleanup-v2 folder in Hex's models folder (developer builds)",
     ),
     key(
         "labs.second_dictation_shortcut",
@@ -607,6 +612,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: a Caps Lock press starts and stops dictation hands-free, and its light shows when Hex records and transcribes; Caps Lock stays off so typing is unchanged (macOS)",
     ),
     key(
+        "labs.middle_mouse_dictation",
+        Kind::Bool,
+        "Labs: holding the middle mouse button for half a second starts a hands-free dictation and the next long press finishes it; clicks still reach the app, and Escape cancels a hands-free dictation and stays out of the app (macOS)",
+    ),
+    key(
         "labs.caps_lock_light",
         Kind::Choice(&["steady", "slow_blink"]),
         "Labs: whether the Caps Lock light stays solid or blinks slowly while recording (macOS)",
@@ -638,6 +648,11 @@ pub(super) const KEYS: &[Key] = &[
             max: crate::app_settings::HUD_BOTTOM_GAP_MAX as u64,
         },
         "Points the dictation HUD sits above the Dock or the screen's bottom edge at the Bottom position while Labs: HUD height is on; 24 by default, and 0 to 400 (macOS)",
+    ),
+    key(
+        "labs.indicator_follows_mouse",
+        Kind::Bool,
+        "Labs: while a dictation records and processes, the recording indicator sits just below the mouse pointer, or above it near the screen's bottom, and stays inside the screen; Hidden still hides it, and turning it off restores the Top or Bottom position (macOS)",
     ),
     key(
         "labs.skip_pauses",
@@ -675,6 +690,26 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: Annotate gains an Agents section that writes the hex-annotate skill into Claude Code, Codex, OpenCode, or Pi, copies the npx skills add command, and on macOS links hex onto PATH without replacing another program's hex (macOS, Linux, Windows)",
     ),
     key(
+        "labs.annotate_last_session",
+        Kind::Bool,
+        "Labs: a capture's suggestions lead with the session the last capture of the same site, terminal folder or app was sent to by hand in the past day; a suggestion only, never sent on its own, and saved rules still decide first (macOS, Linux, Windows)",
+    ),
+    key(
+        "labs.annotate_repeat_send",
+        Kind::Bool,
+        "Labs: a capture made within five minutes of sending one of the same site, terminal folder or app to a session by hand is sent to that session after the Undo countdown, and each send keeps the run going; Undo ends the run, and saved rules still decide first (macOS, Linux, Windows)",
+    ),
+    key(
+        "labs.annotate_arrow_suggestions",
+        Kind::Bool,
+        "Labs: a finished capture with sessions to offer opens its top five, most likely first; Up and Down move the highlight, Return sends to it (Shift-Return also saves a rule), and Escape or a click away folds the list and gives the keys back to the app in front (macOS)",
+    ),
+    key(
+        "labs.annotate_shortcut_pastes",
+        Kind::Bool,
+        "Labs: pressing the Annotate shortcut while a finished capture's capsule shows Paste, with no list open, pastes it into the app in front as clicking Paste does; the next press records, and a capsule with a suggestion still opens the search (macOS)",
+    ),
+    key(
         "labs.gnome_clipboard_restore",
         Kind::Bool,
         "Labs: on Wayland desktops without data-control, such as GNOME, a paste restores the previous clipboard through XWayland while it is already running (Linux)",
@@ -695,11 +730,6 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: on Wayland desktops without layer-shell, such as GNOME, Annotate's capsule and ink float over the screen through XWayland while it is already running; Esc can't stop drawing there, so use the capsule's pen button or let go of a held Annotate key (Linux)",
     ),
     key(
-        "labs.dictate_while_annotating",
-        Kind::Bool,
-        "Labs: while an Annotate capture records, the dictation shortcut dictates as usual; the text pastes into the app in front and the capture keeps recording",
-    ),
-    key(
         "labs.annotate_pointer_screen",
         Kind::Bool,
         "Labs: on Wayland, a screen capture records the monitor under the pointer, and each monitor keeps its own screen-cast choice (Linux)",
@@ -718,6 +748,11 @@ pub(super) const KEYS: &[Key] = &[
         "labs.meeting_microphone_mute",
         Kind::Bool,
         "Labs: while a meeting records, Mute microphone leaves Hex's microphone out of the recording and Unmute microphone puts it back; the call's own audio keeps recording and transcribing (macOS)",
+    ),
+    key(
+        "labs.meeting_speaker_names",
+        Kind::Bool,
+        "Labs: while a meeting records a Slack huddle, Hex reads who Slack shows speaking, through Accessibility, and names remote speakers in the transcript, in the call and in the saved copy; what it saw is kept in the meeting's folder (macOS)",
     ),
     key(
         "labs.meeting_indicator_display",
@@ -825,6 +860,12 @@ pub(super) const KEYS: &[Key] = &[
          shortcut were pressed again",
     ),
     key(
+        "labs.confirm_long_cancels",
+        Kind::Bool,
+        "Labs: once a dictation has recorded for 10 seconds, the first cancel press keeps \
+         recording and asks for a second within 3 seconds",
+    ),
+    key(
         "labs.stop_phrase_text",
         Kind::Text,
         "Labs: the phrase that finishes a hands-free dictation, at least two words and six \
@@ -868,9 +909,19 @@ pub(super) const KEYS: &[Key] = &[
          is on; polished by default",
     ),
     key(
+        "labs.meeting_audio_source",
+        Kind::Bool,
+        "Labs: a meeting's computer audio records one app or one output device instead of every output",
+    ),
+    key(
+        "labs.meeting_audio_source_choice",
+        Kind::Json,
+        "Labs: which source labs.meeting_audio_source records, as \"all\", {\"app\":{id,name}}, or {\"output\":{id,name}}; all by default",
+    ),
+    key(
         "meetings.enabled",
         Kind::Bool,
-        "Labs: Meetings (beta), call detection, recording, and transcripts",
+        "Meetings: call detection, recording, and transcripts",
     ),
     optional(
         "meetings.output_folder",
@@ -905,7 +956,7 @@ pub(super) const KEYS: &[Key] = &[
     optional(
         "meetings.retention",
         Kind::Choice(&["day", "week", "month", "forever"]),
-        "How long finished meetings are kept before they move to the Trash; none keeps new meetings 24 hours and older ones until you choose",
+        "How long finished meetings are kept before they move to the Trash; none keeps new meetings 7 days and older ones until you choose",
     ),
     optional(
         "meetings.audio_retention",
@@ -1058,7 +1109,7 @@ pub(super) const CAPTURE_KEYS: &[Key] = &[
     optional(
         "capture.folder",
         Kind::Path,
-        "Folder for new captures; none uses Scrawl's captures folder",
+        "Folder for new captures; none uses the annotations folder in Hex's application data",
     ),
     optional(
         "capture.media_days",
@@ -1069,12 +1120,6 @@ pub(super) const CAPTURE_KEYS: &[Key] = &[
         "capture.bundle_days",
         RETENTION_DAYS,
         "Days a capture is kept; none keeps it",
-    ),
-    key(
-        "capture.capsule_flow",
-        Kind::Choice(&["list", "toast", "menu_bar", "cursor", "notch"]),
-        "How the capture capsule offers where to send a capture (prototypes): a list, a \
-         one-line toast, the menu bar, a card at the pointer, or a notch",
     ),
     key(
         "capture.routing",
@@ -1129,6 +1174,7 @@ pub(super) const NEEDS: &[(&str, &str)] = &[
     ("labs.live_chapters", "meetings"),
     ("labs.stop_any_call_recording", "meetings"),
     ("labs.meeting_microphone_mute", "meetings"),
+    ("labs.meeting_speaker_names", "meetings"),
     ("labs.meeting_indicator_display", "meetings"),
     ("experimental.hex_microphone", "fun"),
     ("typed_text_hotkey", "typed_text"),

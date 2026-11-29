@@ -62,8 +62,8 @@ class SymbolPagesTest {
     }
 
     @Test fun everyPrintableAsciiCharacterTypesOnEveryLayout() {
-        val ascii = ('!'..'~').toList()
         for (language in Spoken.entries) for (currency in currencies) {
+            val ascii = ('!'..'~').toList()
             val typed = LinkedHashSet<Char>()
             typed += letters(language)
             typed += symbols(page(language, more = false, currency = currency))

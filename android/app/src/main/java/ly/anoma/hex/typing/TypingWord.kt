@@ -58,6 +58,10 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
     private var otherSwitchCost = SWITCH
     private var literalOnly = false
     private val taps = ArrayList<SpatialDecoder.Tap>()
+    // The same taps read on the drawn keys. Labs › Keyboard › Adaptive touch reads [taps] on your own centres once it
+    // has them ([personalized]); these decide which of its corrections space may make, and every join.
+    private val drawn = ArrayList<SpatialDecoder.Tap>()
+    private var personalized = false
     private var decision: SpatialDecoder.Decision? = null
     // The text before the word, the word before it (lowercase, null after punctuation) and
     // whether the word starts a sentence.
@@ -79,18 +83,20 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
      * predictions lowercase; your own words and shortcuts keep theirs. */
     var addsCapitals = true
     /** English's word list standing in for a dictation language with no layout or typing model of its own
-     * (Português, Nederlands, Polski, Русский): the keys' geometry and your personal dictionary still work,
+     * (Nederlands, Polski, Русский): the keys' geometry and your personal dictionary still work,
      * but the model's completions, next words, autocorrection, tap correction and emoji keywords are English's
      * and stay off. */
     var standIn = false
+    /** Labs › Keyboard › Adaptive touch while it is on: taps are read on your own key centres once it has them. */
+    var adaptive: AdaptiveTouch? = null
     /** Starts a word after `before`. The word a space just finished stays revisable only when
      * `before` is still the text it left; an empty `before` keeps it for the next call. */
     fun reset(before: String = "") {
         if (token.isNotEmpty()) {
-            typedWords.addLast(Typed(token, this.before, ArrayList(taps), ArrayList(otherTaps), ArrayList(points), pointGrid, literalOnly))
+            typedWords.addLast(Typed(token, this.before, ArrayList(taps), ArrayList(otherTaps), ArrayList(points), pointGrid, literalOnly, ArrayList(drawn), personalized))
             if (typedWords.size > KEPT_WORDS) typedWords.removeFirst()
         }
-        token = ""; taps.clear(); otherTaps.clear(); points.clear(); decision = null; literalOnly = false; kept = null
+        token = ""; taps.clear(); drawn.clear(); personalized = false; otherTaps.clear(); points.clear(); decision = null; literalOnly = false; kept = null
         this.before = before
         previousText = previousWord(before).takeIf { it.isNotEmpty() }
         previous = model.context(previousText.orEmpty())
@@ -108,7 +114,8 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
 
     /** A word as typed and the taps that typed it, kept after it ends so delete can go back into it. */
     private class Typed(val token: String, val before: String, val taps: List<SpatialDecoder.Tap>,
-                        val otherTaps: List<SpatialDecoder.Tap>, val points: List<KeyPoint>, val grid: KeyGrid?, val literal: Boolean)
+                        val otherTaps: List<SpatialDecoder.Tap>, val points: List<KeyPoint>, val grid: KeyGrid?, val literal: Boolean,
+                        val drawn: List<SpatialDecoder.Tap>, val personalized: Boolean)
     private val typedWords = ArrayDeque<Typed>()
     // The spelling an undone autocorrection put back: space keeps it while it is unchanged.
     private var kept: String? = null
@@ -122,7 +129,8 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         if (typed == null) { restored(text, before); kept = if (keep) text else null; return }
         reset(before)
         token = typed.token; literalOnly = typed.literal
-        taps.addAll(typed.taps); otherTaps.addAll(typed.otherTaps); points.addAll(typed.points); pointGrid = typed.grid
+        taps.addAll(typed.taps); drawn.addAll(typed.drawn); personalized = typed.personalized
+        otherTaps.addAll(typed.otherTaps); points.addAll(typed.points); pointGrid = typed.grid
         kept = if (keep) text else null
     }
     /** Up to three words for the strip between words (iOS #2125): at a sentence's start three common
@@ -133,7 +141,7 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
      * as shift would be, by default at a sentence's start. */
     fun predictions(before: String, capitalize: Boolean? = null): List<String> {
         if (standIn) return emptyList()
-        val text = if (before.lastOrNull()?.let { it.isLetter() || it == '\'' || it == '\u2019' } == true) "$before " else before
+        val text = if (endsBareWord(before)) "$before " else before
         var brandNext = emptyList<String>()
         val words = when {
             startsSentence(text) -> sentenceStarters[model.language]
@@ -218,16 +226,20 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
      * the likeliest completions of a 1–3 letter word after the word before, then, for a
      * word of three letters or more, the decoder's other readings of the taps before completions by
      * frequency (after two letters the word is usually unfinished: completions first). Never what was
-     * typed again. [autocorrect] off: no fix and no readings, completions only. */
-    fun strip(autocorrect: Boolean = true): List<Suggestion> {
+     * typed again. [autocorrect] off: no fix and no readings, completions only, unless [nearWords]: then what
+     * space would put in and the readings are offered too, as plain words space never puts in (Keyboard ›
+     * Autocorrect off, as Gboard keeps its suggestions with auto-correction off). */
+    @JvmOverloads
+    fun strip(autocorrect: Boolean = true, nearWords: Boolean = autocorrect): List<Suggestion> {
         if (token.length !in 1..MAX_LENGTH || token.none(Char::isLetter)) return emptyList()
         val typed = Suggestion(token, Suggestion.Kind.Typed)
         // Your shortcut: what you typed and its phrase, which space puts in whatever autocorrect does.
         decoder.personal?.shortcut(lookup(token))?.let { return listOf(typed, Suggestion(it, Suggestion.Kind.Fix)) }
         val fix = if (autocorrect && !standIn) replacement() else null
+        val near = if (!autocorrect && nearWords && !standIn) replacement() else null
         val pool = ArrayList<String>(4)
         val lower = lookup(token.lowercase())
-        val showTyped = standIn || fix != null || blocked(token) || knows(lower)
+        val showTyped = standIn || fix != null || near != null || blocked(token) || knows(lower)
         val size = if (showTyped) 2 else 3
         val lowered = !addsCapitals && token.none { it.isUpperCase() }
         fun add(word: String) {
@@ -236,14 +248,15 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
                 !blocked(s)) pool.add(s)
         }
         fix?.let { pool.add(it) }
-        if (autocorrect && fix == null && !standIn && model.language == "en") suggestOnly[lower]?.let { add(matchCase(token, it)) }
+        near?.let(::add)
+        if (nearWords && fix == null && !standIn && model.language == "en") suggestOnly[lower]?.let { add(matchCase(token, it)) }
         // An elision typed without its apostrophe ("laltro", "dellanno"): Italian and French write the
         // article against the word, so the strip offers the two joined up, as English's contractions are.
         // A whole-word decoder fix already reads the token ("diro" -> "dirò"), so the elision would only
         // be a second guess at it. A fix that splits the token must be the elision's own two words
         // ("l ho" for "l'ho", "lho"); another reading of the letters ("non c'è" for "nonce", "la e" for
         // "lae") is no elision at all.
-        val elision = if (autocorrect && !standIn && '\'' !in lower) elided(lower) else null
+        val elision = if (nearWords && !standIn && '\'' !in lower) elided(lower) else null
         if (elision != null && (fix == null || fix.equals(elision.replace('\'', ' '), ignoreCase = true)))
             add(matchCase(token, elision))
         // Your own word, completed once two letters match, before the dictionary's: a word you added is
@@ -251,7 +264,7 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         if (token.length >= 2) decoder.personal?.completions(lookup(token))?.firstOrNull()?.let { add(yours(it)) }
         val short = if (!standIn && token.length <= 3) completions(lower, short = true).map(::shown) else emptyList()
         if (fix == null) short.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
-        val readings = autocorrect && !standIn && spatial && token.length >= 2 && !protected()
+        val readings = nearWords && !standIn && spatial && token.length >= 2 && !protected()
         fun reading(text: String) = if (decoder.personal?.owns(text) == true) yours(text) else shown(text)
         if (readings && token.length >= 3) for (r in decision().readings) add(reading(r.text))
         for (s in short) add(s)
@@ -298,7 +311,11 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
     fun letter(text: String, x: Double, y: Double, grid: KeyGrid) {
         token += text; decision = null
         if (spatial && !literalOnly && taps.size < MAX_LENGTH) {
-            taps.add(decoder.score(grid, x, y))
+            val tap = decoder.score(grid, x, y)
+            val personal = adaptive?.personal(grid)
+            taps.add(if (personal != null) decoder.score(personal, x, y) else tap)
+            drawn.add(tap)
+            if (personal != null) personalized = true
             other?.let { otherTaps.add(it.score(grid, x, y)) }
             points.add(KeyPoint(x, y)); pointGrid = grid
         }
@@ -306,7 +323,8 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
     fun digit(text: String, x: Double, y: Double, grid: KeyGrid) {
         token += text; decision = null
         if (spatial && !literalOnly && taps.size < MAX_LENGTH) {
-            taps.add(asDigit(decoder.score(grid, x, y)))
+            val tap = asDigit(decoder.score(grid, x, y))
+            taps.add(tap); drawn.add(tap)
             other?.let { otherTaps.add(asDigit(it.score(grid, x, y))) }
             points.add(KeyPoint(x, y)); pointGrid = grid
         }
@@ -314,11 +332,12 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
     private fun asDigit(tap: SpatialDecoder.Tap) = SpatialDecoder.Tap(tap.cost.copyOf().also { it[0] = 0.0 }, tap.choices,
         tap.belowLetters, tap.missedSpaceCost, tap.spaceCost)
     fun explicit(text: String) {
-        token += text; taps.clear(); otherTaps.clear(); points.clear(); decision = null; literalOnly = true
+        token += text; taps.clear(); drawn.clear(); otherTaps.clear(); points.clear(); decision = null; literalOnly = true
     }
     fun pop() {
         if (token.isEmpty()) return
         if (taps.size == token.length) taps.removeAt(taps.lastIndex)
+        if (drawn.size == token.length) drawn.removeAt(drawn.lastIndex)
         if (otherTaps.size == token.length) otherTaps.removeAt(otherTaps.lastIndex)
         if (points.size == token.length) points.removeAt(points.lastIndex)
         token = token.dropLast(1); decision = null
@@ -326,10 +345,27 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
     private fun decision() = decision ?: run {
         val lower = lookup(token.lowercase())
         val second = other
-        if (second == null) decoder.decide(lower, taps, previous, suggestSwearWords)
+        if (second == null) guarded(decoder.decide(lower, taps, previous, suggestSwearWords))
         else SpatialDecoder.decide(lower, listOf(SpatialDecoder.Side(decoder, taps, previous, switchCost),
             SpatialDecoder.Side(second, otherTaps, otherPrevious, otherSwitchCost)), suggestSwearWords)
     }.also { decision = it }
+    // Adaptive touch's centres rank the readings, but space corrects a word only when the drawn centres would correct it
+    // too, and puts in their reading unless yours also clears their margin: never a correction the keyboard wouldn't make
+    // without them. Stricter than iPhone's AutocorrectEngine.decoderBaselineKeys, whose margin check alone let a reading
+    // the drawn centres never consider change a word they leave ("sun" to "su", "Mary" to "Matt" in the gate).
+    private fun guarded(personal: SpatialDecoder.Decision): SpatialDecoder.Decision {
+        val replace = personal.replace
+        if (!personalized || replace == null || adaptive?.guards == false) return personal
+        val typed = lookup(token.lowercase())
+        val own = decoder.decide(typed, drawn, previous, suggestSwearWords).replace
+        val kept = when {
+            own == null -> null
+            own.equals(replace, ignoreCase = true) -> replace
+            decoder.replaces(replace, typed, drawn, previous, suggestSwearWords) == true -> replace
+            else -> own
+        }
+        return if (kept == replace) personal else SpatialDecoder.Decision(kept, personal.readings)
+    }
 
     private fun otherContext(before: String): Boolean {
         val second = other ?: return false
@@ -476,12 +512,14 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         }
         if (allCaps || !spatial) return null
         // A name, day or place typed in lowercase takes its capital ("mary" -> "Mary"), as the capitals
-        // list beside the model says.
+        // list beside the model says, and a word with a spelling of its own takes it ("github" -> "GitHub").
         val fix = decision().replace?.let { if (decoder.personal?.owns(it) == true) yours(it) else cased(it) }
             ?: return capitalised(token) ?: second?.let { capitalised(token, it) }
         // A missed space after English "i" ("iwant") gives "I want", as "i" alone does.
         if (model.language == "en" && ' ' in fix) return fix.split(' ').joinToString(" ") { if (it == "i") "I" else it }
-        return fix
+        // The English model is lowercase: a name it corrects to takes its capital ("mray" -> "Mary"), a word
+        // with a spelling its spelling.
+        return if (model.language == "en" && ' ' !in fix) capitalised(fix) ?: fix else fix
     }
 
     /** A swiped reading ([SwipeReader]'s: the model's lowercase spelling, a contraction such as "I'm", or your own
@@ -496,6 +534,7 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         val lower = reading.lowercase()
         if (model.language == "en" && (lower == "i" || lower.startsWith("i'"))) return "I" + lower.drop(1)
         if (lower.length < 2) return lower
+        model.spellings?.of(lower)?.let { return it }
         val share = model.capitals?.percent(lower) ?: return lower
         val capital = share >= 95
         val first = lower.first().uppercase()
@@ -503,15 +542,18 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
     }
 
     private fun capitalisedName(word: String): String? {
-        if (word.length < 2 || word != word.lowercase() || (model.capitals?.percent(word) ?: -1) < 95) return null
+        if (word.length < 2 || word != word.lowercase()) return null
+        model.spellings?.of(word)?.let { return it }
+        if ((model.capitals?.percent(word) ?: -1) < 95) return null
         val first = word.first().uppercase()
         return if (first.length == 1) first + word.drop(1) else null
     }
 
     // `word` with its capital when it is all lowercase and the books nearly always write it with one
-    // (95%); else null.
+    // (95%); its own spelling when it has one ("chatgpt" -> "ChatGPT"); else null.
     private fun capitalised(word: String, m: TypingModel = model): String? {
         if (word.length < 2 || word != word.lowercase()) return null
+        m.spellings?.of(word)?.let { return it }
         val share = m.capitals?.percent(word) ?: return null
         if (share < 95) return null
         val first = word.first().uppercase()
@@ -531,12 +573,12 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         finished = null; pending = null
         if (standIn || token.isEmpty() || (ending == '.' && token.lowercase() in abbreviations)) return null
         var result: Correction? = null
-        if (word?.taps != null && word.space != null && spatial && !literalOnly && taps.size == token.length &&
+        if (word?.taps != null && word.space != null && spatial && !literalOnly && drawn.size == token.length &&
             listOf(word.typed, token).none { it.lowercase() in shorthand || decoder.personal?.owns(it) == true } &&
             !brandAt(token, previousText) &&
             !brandAt(word.typed, previousWord(before.dropLast(word.text.length + 1)).takeIf { it.isNotEmpty() })) {
             val prev = previousWord(before.dropLast(word.text.length + 1)).takeIf { it.isNotEmpty() }
-            decoder.merge(word.typed.lowercase(), word.taps, word.space, word.reach, token.lowercase(), taps,
+            decoder.merge(word.typed.lowercase(), word.taps, word.space, word.reach, token.lowercase(), drawn,
                 model.context(prev.orEmpty()), knows(word.typed), knows(token), suggestSwearWords)?.let { merged ->
                 result = Correction(word.text + " " + token, matchCase(word.typed, merged))
             }
@@ -546,7 +588,8 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
             val now = fix ?: token
             // A word typed or corrected with an apostrophe is left as it is, whether that apostrophe
             // is straight or the smart ’ (Labs › Keyboard › Smart quotes).
-            val revised = if (word != null && '\'' !in lookup(word.typed)) revision(word.text, now) ?: reread(word, now) else null
+            val revised = if (word != null && '\'' !in lookup(word.typed) &&
+                !ContextWords.keepsTypedAccent(model.language, word.typed)) revision(word.text, now) ?: reread(word, now) else null
             if (fix != null || revised != null)
                 result = Correction((if (revised != null) word!!.text + " " else "") + token, (revised?.let { "$it " } ?: "") + now)
         }
@@ -611,7 +654,8 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         val costs = listOfNotNull(model, other?.model).mapNotNull { m -> m.index(lower).takeIf { it >= 0 }?.let(m::frequencyCost) }
         return costs.isEmpty() || costs.min() >= COMMON_COST
     }
-    private fun knows(spelling: String) = lookup(spelling.lowercase()).let {
+    /** Whether a dictionary has this spelling: the model's words, its spellings list, its shorthand or your own words. */
+    fun knows(spelling: String) = lookup(spelling.lowercase()).let {
         brandAt(it, previousText) || model.index(it) >= 0 || model.known(it) || it in shorthand || (decoder.personal?.index(it) ?: -1) >= 0 ||
             other?.model?.let { m -> m.index(it) >= 0 || m.known(it) } == true
     }
@@ -624,7 +668,7 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         val text = after.dropLast(1).takeLastWhile { it.isLetter() || it == '\'' || it == '\u2019' }
         if (text.isEmpty()) return
         val sameLetters = text.count { it != '\'' && it != '\u2019' } == token.length
-        val wordTaps = if (sameLetters && spatial && !literalOnly && taps.size == token.length) ArrayList(taps) else null
+        val wordTaps = if (sameLetters && spatial && !literalOnly && drawn.size == token.length) ArrayList(drawn) else null
         val spaceTap = if (wordTaps != null && space != null && grid != null) decoder.score(grid, space.x, space.y) else null
         val reach = if (spaceTap != null) decoder.rowCost(grid!!, space!!.x, space.y) else Double.POSITIVE_INFINITY
         pending = Finished(text, if (sameLetters) token else text, wordTaps, spaceTap, reach, after)
@@ -727,5 +771,8 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
             "it" to setOf("c", "d", "l", "m", "n", "s", "t", "v", "un", "all", "dall", "dell", "nell", "sull", "coll",
                 "quest", "quell", "bell", "sant", "tutt", "nessun", "buon"))
         fun boundary(c: Char?) = c == null || c.isWhitespace() || c in "([{“‘\",;!?"
+        /** Whether [before] ends in a word with no space after it yet ("up to", "you'll"): next words
+         * follow it as if the space were typed, and a next word picked there puts that space in first. */
+        fun endsBareWord(before: String) = before.lastOrNull()?.let { it.isLetter() || it == '\'' || it == '\u2019' } == true
     }
 }
