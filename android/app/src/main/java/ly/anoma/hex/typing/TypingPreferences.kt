@@ -30,6 +30,9 @@ internal class TypingPreferences(context: Context) {
     var autocorrect: Boolean
         get() = prefs.getBoolean("autocorrect", true)
         set(value) { prefs.edit().putBoolean("autocorrect", value).apply() }
+    var autocorrectStrength: AutocorrectStrength
+        get() = AutocorrectStrength.of(prefs.getInt(AUTOCORRECT_STRENGTH, AutocorrectStrength.Balanced.ordinal))
+        set(value) { prefs.edit().putInt(AUTOCORRECT_STRENGTH, value.ordinal).apply() }
     var suggestSwearWords: Boolean
         get() = prefs.getBoolean(SUGGEST_SWEAR_WORDS, false)
         set(value) { prefs.edit().putBoolean(SUGGEST_SWEAR_WORDS, value).apply() }
@@ -263,6 +266,7 @@ internal class TypingPreferences(context: Context) {
     }
     companion object {
         const val SUGGEST_SWEAR_WORDS = "suggestSwearWords"
+        const val AUTOCORRECT_STRENGTH = "autocorrectStrength"
         private const val SECOND_LANGUAGE = "secondLanguage"
         const val KEY_HEIGHT = "keyHeight"
         const val SIDE_MARGIN = "sideMargin"

@@ -78,6 +78,10 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         set(value) {
             if (value != field) { field = value; decision = null }
         }
+    var strength = AutocorrectStrength.Balanced
+        set(value) {
+            if (value != field) { field = value; decision = null }
+        }
     /** Settings › Keyboard › Auto-capitalisation (iOS AutocorrectEngine.addsCapitals). Off, nothing adds a
      * capital you didn't type: "i" stays "i", "monday" "monday", the strip and its
      * predictions lowercase; your own words and shortcuts keep theirs. */
@@ -345,9 +349,9 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
     private fun decision() = decision ?: run {
         val lower = lookup(token.lowercase())
         val second = other
-        if (second == null) guarded(decoder.decide(lower, taps, previous, suggestSwearWords))
+        if (second == null) guarded(decoder.decide(lower, taps, previous, suggestSwearWords, strength))
         else SpatialDecoder.decide(lower, listOf(SpatialDecoder.Side(decoder, taps, previous, switchCost),
-            SpatialDecoder.Side(second, otherTaps, otherPrevious, otherSwitchCost)), suggestSwearWords)
+            SpatialDecoder.Side(second, otherTaps, otherPrevious, otherSwitchCost)), suggestSwearWords, strength)
     }.also { decision = it }
     // Adaptive touch's centres rank the readings, but space corrects a word only when the drawn centres would correct it
     // too, and puts in their reading unless yours also clears their margin: never a correction the keyboard wouldn't make
@@ -357,11 +361,11 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         val replace = personal.replace
         if (!personalized || replace == null || adaptive?.guards == false) return personal
         val typed = lookup(token.lowercase())
-        val own = decoder.decide(typed, drawn, previous, suggestSwearWords).replace
+        val own = decoder.decide(typed, drawn, previous, suggestSwearWords, strength).replace
         val kept = when {
             own == null -> null
             own.equals(replace, ignoreCase = true) -> replace
-            decoder.replaces(replace, typed, drawn, previous, suggestSwearWords) == true -> replace
+            decoder.replaces(replace, typed, drawn, previous, suggestSwearWords, strength) == true -> replace
             else -> own
         }
         return if (kept == replace) personal else SpatialDecoder.Decision(kept, personal.readings)
@@ -579,7 +583,7 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
             !brandAt(word.typed, previousWord(before.dropLast(word.text.length + 1)).takeIf { it.isNotEmpty() })) {
             val prev = previousWord(before.dropLast(word.text.length + 1)).takeIf { it.isNotEmpty() }
             decoder.merge(word.typed.lowercase(), word.taps, word.space, word.reach, token.lowercase(), drawn,
-                model.context(prev.orEmpty()), knows(word.typed), knows(token), suggestSwearWords)?.let { merged ->
+                model.context(prev.orEmpty()), knows(word.typed), knows(token), suggestSwearWords, strength)?.let { merged ->
                 result = Correction(word.text + " " + token, matchCase(word.typed, merged))
             }
         }
@@ -643,7 +647,7 @@ internal class TypingWord @JvmOverloads constructor(val decoder: SpatialDecoder,
         val prev = previousWord(before.dropLast(text.length + 1)).takeIf { it.isNotEmpty() }
         if (brandAt(text, prev) || brandAt(next.substringBefore(' '), lower)) return null
         val after = lookup(next.substringBefore(' ')).lowercase().takeIf { s -> s.isNotEmpty() && s.all { it.isLetter() } } ?: return null
-        val choice = decoder.inContext(lower, taps, model.context(prev.orEmpty()), after, suggestSwearWords) ?: return null
+        val choice = decoder.inContext(lower, taps, model.context(prev.orEmpty()), after, suggestSwearWords, strength) ?: return null
         return matchCase(text, choice)
     }
 

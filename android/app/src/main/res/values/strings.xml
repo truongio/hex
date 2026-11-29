@@ -160,6 +160,13 @@
     <string name="keyboard_height_extra_tall">Extra tall</string>
     <string name="settings_autocorrect">Autocorrect</string>
     <string name="settings_autocorrect_detail">Fixes typos when you press space</string>
+    <string name="settings_strength">Autocorrect strength</string>
+    <string name="settings_strength_detail">Gentle leaves real words alone, Aggressive fixes more</string>
+    <string name="settings_strength_gentle">Gentle</string>
+    <string name="settings_strength_careful">Careful</string>
+    <string name="settings_strength_balanced">Balanced</string>
+    <string name="settings_strength_eager">Eager</string>
+    <string name="settings_strength_aggressive">Aggressive</string>
     <string name="settings_spatial">Spatial autocorrect</string>
     <string name="settings_spatial_detail">Uses where you tap to fix typos</string>
     <string name="settings_swipe">Swipe typing</string>

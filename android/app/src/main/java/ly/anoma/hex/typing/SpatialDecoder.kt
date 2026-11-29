@@ -104,16 +104,17 @@ internal class SpatialDecoder(val model: TypingModel) {
      * one letter apart, that letter's key near enough its tap, which the words on both sides make
      * clearly likelier ("dem hör färgerna" -> "dem här färgerna"). Only the keys' own places count, so
      * "har" never becomes "här" for want of a dot. Null keeps it. Lowercase spellings. */
-    fun inContext(typed: String, taps: List<Tap>, previous: Int, next: String, swears: Boolean): String? {
+    fun inContext(typed: String, taps: List<Tap>, previous: Int, next: String, swears: Boolean,
+                  strength: AutocorrectStrength = AutocorrectStrength.Balanced): String? {
         val own = model.index(typed); val after = model.index(next)
-        if (own < 0 || after < 0 || taps.size != typed.length || typed.length < 2) return null
+        if (!strength.context.isFinite() || own < 0 || after < 0 || taps.size != typed.length || typed.length < 2) return null
         fun cost(word: Int, spelling: String): Double {
             var c = lmWeight * (lm(previous, word) + lm(word, after))
             for (i in taps.indices) c += taps[i].keyCost[model.code(spelling[i])]
             return c
         }
         var best: String? = null
-        var bestCost = cost(own, typed) - CONTEXT_MARGIN
+        var bestCost = cost(own, typed) - strength.context
         val letters = typed.toCharArray()
         for (i in typed.indices) {
             val at = model.code(typed[i])
@@ -136,7 +137,8 @@ internal class SpatialDecoder(val model: TypingModel) {
      * letter, when it beats the two words as they read by the margin and the space tap was near
      * enough the row (`reach`, from `rowCost`). Null to keep both. Lowercase spellings. */
     fun merge(first: String, firstTaps: List<Tap>, space: Tap, reach: Double, second: String, secondTaps: List<Tap>,
-              previous: Int, firstValid: Boolean, secondValid: Boolean, swears: Boolean): String? {
+              previous: Int, firstValid: Boolean, secondValid: Boolean, swears: Boolean,
+              strength: AutocorrectStrength = AutocorrectStrength.Balanced): String? {
         if (reach > MERGE_REACH || first.isEmpty() || second.isEmpty() || firstTaps.size != first.length ||
             secondTaps.size != second.length || (first + second).any { model.code(it) == 0 || it == '\'' }) return null
         val taps = firstTaps + space + secondTaps
@@ -165,7 +167,7 @@ internal class SpatialDecoder(val model: TypingModel) {
             if (cost < bestCost) { best = f.word; bestCost = cost }
         }
         if (best < 0) return null
-        return if (split - bestCost >= if (firstValid && secondValid) 7.0 else 2.0) model.text(best) else null
+        return if (split - bestCost >= if (firstValid && secondValid) strength.known else strength.unknown) model.text(best) else null
     }
 
     private class State(val lo: Int, val hi: Int, val tap: Int, val edits: Int, val cost: Double)
@@ -304,8 +306,9 @@ internal class SpatialDecoder(val model: TypingModel) {
         return Scored(cost, knownLiteral, listed != null, readings)
     }
 
-    fun decide(typed: String, taps: List<Tap>, previous: Int, swears: Boolean): Decision =
-        decide(typed, listOf(Side(this, taps, previous, 0.0)), swears)
+    fun decide(typed: String, taps: List<Tap>, previous: Int, swears: Boolean,
+               strength: AutocorrectStrength = AutocorrectStrength.Balanced): Decision =
+        decide(typed, listOf(Side(this, taps, previous, 0.0)), swears, strength)
 
     private fun compound(typed: String): Boolean {
         if (model.language != "sv" || typed.length < 7) return false
@@ -321,7 +324,8 @@ internal class SpatialDecoder(val model: TypingModel) {
      * typed by the same margin. Null for a reading of two words or more, which only [decide] can tell. Labs › Keyboard ›
      * Adaptive touch asks with the taps read on the drawn keys, so a correction its own centres make is one the keyboard
      * makes without them (iOS TypingDecoder.replaces). */
-    fun replaces(reading: String, typed: String, taps: List<Tap>, previous: Int, swears: Boolean): Boolean? {
+    fun replaces(reading: String, typed: String, taps: List<Tap>, previous: Int, swears: Boolean,
+                 strength: AutocorrectStrength = AutocorrectStrength.Balanced): Boolean? {
         if (' ' in reading) return null
         if (typed.length !in 2..32 || taps.size != typed.length || model.neverSuggest.blocks(typed, swears, previous) ||
             typed.any { model.code(it) == 0 || it == '\'' }) return false
@@ -349,7 +353,7 @@ internal class SpatialDecoder(val model: TypingModel) {
             model.languageCost(previous, word) else Double.POSITIVE_INFINITY
         if ((personal?.index(lower) ?: -1) >= 0) readingLm = minOf(readingLm, USER_WORD_COST)
         if (!readingLm.isFinite()) return false
-        val margin = if (!knownLiteral || foldAccents(lower) == foldAccents(typed) || listed != null) 2.0 else 7.0
+        val margin = if (!knownLiteral || foldAccents(lower) == foldAccents(typed) || listed != null) strength.unknown else strength.known
         val codes = IntArray(lower.length) { model.code(lower[it]) }
         if (codes.any { it == 0 }) return false
         // One alignment the search also tries usually clears it already: no search then.
@@ -488,7 +492,8 @@ internal class SpatialDecoder(val model: TypingModel) {
     class Side(val decoder: SpatialDecoder, val taps: List<Tap>, val previous: Int, val switch: Double)
 
     companion object {
-        fun decide(typed: String, sides: List<Side>, swears: Boolean): Decision {
+        fun decide(typed: String, sides: List<Side>, swears: Boolean,
+                   strength: AutocorrectStrength = AutocorrectStrength.Balanced): Decision {
             val none = Decision(null, emptyList())
             val scored = sides.mapNotNull { side -> side.decoder.scored(typed, side.taps, side.previous, swears)?.let { side to it } }
             if (scored.isEmpty()) return none
@@ -504,7 +509,7 @@ internal class SpatialDecoder(val model: TypingModel) {
             // A listed rare word takes a one-word fix as a spelling nobody knows does, but is split into
             // words only as a known word is.
             val margin = if (best == null || !knownLiteral || foldAccents(best.text.lowercase()) == foldAccents(typed) ||
-                (listedOnly && ' ' !in best.text)) 2.0 else 7.0
+                (listedOnly && ' ' !in best.text)) strength.unknown else strength.known
             var replace = if (best != null && cost - best.cost >= margin) best.text else null
             val ceiling = if (knownLiteral) cost + KNOWN_WORD_SLACK else cost
             val shown = readings.asSequence().filter { it.cost < ceiling && !it.text.equals(typed, ignoreCase = true) }
@@ -512,7 +517,7 @@ internal class SpatialDecoder(val model: TypingModel) {
             // Nothing above read a spelling that is no word at all: a missed space may still explain it,
             // with a slip in the second word or three or more words run together (iOS #2244). Never a
             // known spelling or a likelier reading that only missed the margin.
-            if (replace == null && !knownLiteral && typed.length >= 5) {
+            if (replace == null && strength.missedSpaces && !knownLiteral && typed.length >= 5) {
                 val fallback = scored.mapNotNull { (side, s) ->
                     side.decoder.missedSpaceReading(side.taps, typed, side.previous, swears, s.literal)
                         ?.let { Reading(it.text, it.cost + side.switch, it.frequency) }
@@ -536,8 +541,7 @@ internal class SpatialDecoder(val model: TypingModel) {
         private const val SUBSTITUTE_COST = 9.0
         private const val SUBSTITUTE_LENGTH = 7
         private const val MAX_TAP_COST = 9.0
-        // A word the next one rereads must win by this many nats, its letter's key within this reach of the tap.
-        private const val CONTEXT_MARGIN = 3.0
+        // A word the next one rereads must have its letter's key within this reach of the tap.
         private const val CONTEXT_REACH = 9.0
         // An accented letter typed as its base letter's key (é from e).
         private const val ACCENT_COST = 1.0

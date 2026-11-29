@@ -50,6 +50,7 @@ import ly.anoma.hex.keyboard.KeyboardHeight
 import ly.anoma.hex.speech.*
 import ly.anoma.hex.typing.AdaptiveTouchModel
 import ly.anoma.hex.typing.AdaptiveTouchStore
+import ly.anoma.hex.typing.AutocorrectStrength
 import ly.anoma.hex.typing.TypingPreferences
 import ly.anoma.hex.updates.Updates
 import ly.anoma.hex.words.ImportedWordsRows
@@ -211,6 +212,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val autoCapitalize = remember(revision) { typing.autoCapitalize }
     val autocorrect = remember(revision) { typing.autocorrect }
     val swearWords = remember(revision) { typing.suggestSwearWords }
+    val strength = remember(revision) { typing.autocorrectStrength }
     val spatial = remember(revision) { typing.spatial }
     val keyHeight = remember(revision) { typing.keyHeight }
     val sideMargin = remember(revision) { typing.sideMargin }
@@ -427,7 +429,13 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 autoCapitalize) { typing.autoCapitalize = it }
                             Rule(); Toggle(stringResource(R.string.settings_autocorrect), stringResource(R.string.settings_autocorrect_detail), autocorrect) { typing.autocorrect = it }
                             // Shown under Autocorrect while it is on, as on iPhone (it was alone on an Experiments page, on by default).
-                            if (autocorrect) { Rule(); Toggle(stringResource(R.string.settings_spatial), stringResource(R.string.settings_spatial_detail), spatial) { typing.spatial = it } }
+                            if (autocorrect) {
+                                Rule(); Stepper(stringResource(R.string.settings_strength), stringResource(R.string.settings_strength_detail),
+                                    stringResource(strengthLabel(strength)),
+                                    { typing.autocorrectStrength = AutocorrectStrength.of(strength.ordinal - 1) },
+                                    { typing.autocorrectStrength = AutocorrectStrength.of(strength.ordinal + 1) })
+                                Rule(); Toggle(stringResource(R.string.settings_spatial), stringResource(R.string.settings_spatial_detail), spatial) { typing.spatial = it }
+                            }
                             Rule(); Toggle(stringResource(R.string.settings_swipe), stringResource(R.string.settings_swipe_detail), swipe) { typing.swipe = it }
                             Rule(); Toggle(stringResource(R.string.settings_swear_words), stringResource(R.string.settings_swear_words_detail), swearWords) { typing.suggestSwearWords = it }
                             // The words the keyboard keeps and suggests are Android's own personal dictionary.
@@ -870,6 +878,13 @@ private fun reflow(lines: List<String>) = buildString {
         RowTitle(title, note, noteLines, titleLines)
         if (action != null && value.isNotEmpty()) Label(value, muted = true, size = if (value == "›") 22 else 15)
     }
+}
+private fun strengthLabel(strength: AutocorrectStrength) = when (strength) {
+    AutocorrectStrength.Gentle -> R.string.settings_strength_gentle
+    AutocorrectStrength.Careful -> R.string.settings_strength_careful
+    AutocorrectStrength.Balanced -> R.string.settings_strength_balanced
+    AutocorrectStrength.Eager -> R.string.settings_strength_eager
+    AutocorrectStrength.Aggressive -> R.string.settings_strength_aggressive
 }
 @Composable private fun Stepper(title: String, note: String, value: String, less: () -> Unit, more: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),

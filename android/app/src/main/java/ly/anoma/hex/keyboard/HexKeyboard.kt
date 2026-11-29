@@ -152,6 +152,7 @@ class HexKeyboard : InputMethodService() {
     }
     private val typingChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == TypingPreferences.SUGGEST_SWEAR_WORDS) engine.swearWordsChanged()
+        if (key == TypingPreferences.AUTOCORRECT_STRENGTH) engine.strengthChanged()
         if (key == TypingPreferences.LEARNED_WORDS) engine.personalWordsChanged()
         if (key == TypingPreferences.CLEAR_LEARNING) engine.learningCleared()
         if (key == TypingPreferences.KEY_HEIGHT || key == TypingPreferences.SIDE_MARGIN ||
