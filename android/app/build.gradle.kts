@@ -276,3 +276,12 @@ dependencies {
     implementation(files(sherpaAar).builtBy(prepareSherpa))
     testImplementation("junit:junit:4.13.2")
 }
+
+val forkVersion = Properties().apply { rootProject.file("fork-version.properties").inputStream().use(::load) }
+    .getProperty("version")
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        val (major, minor, patch) = forkVersion.split('.').map(String::toInt)
+        variant.outputs.forEach { it.versionName.set(forkVersion); it.versionCode.set(major * 10_000 + minor * 100 + patch) }
+    }
+}
