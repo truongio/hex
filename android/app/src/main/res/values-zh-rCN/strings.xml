@@ -222,8 +222,6 @@
     <string name="swiftkey_layout_detail">使用 SwiftKey 的长按符号、底行和符号页；长按逗号说话</string>
     <string name="compact_german">紧凑德语布局</string>
     <string name="compact_german_detail">德语 QWERTZ 不显示 ü、ö、ä 键；长按 a、o 或 u 输入</string>
-    <string name="learn_words">学习新词</string>
-    <string name="learn_words_detail">你保留原样输入、且词典中没有的词会加入你的个人词典</string>
     <string name="adaptive_touch">自适应触控</string>
     <string name="adaptive_touch_detail">学习你点击每个按键的位置。内容只留在这台手机上，只保存平均位置，不保存你输入的内容。</string>
     <string name="adaptive_touch_learning">正在学习：已有 %1$d/%2$d 次轻点</string>

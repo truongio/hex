@@ -697,12 +697,12 @@ internal class KeyboardEngine(
         learn(w ?: return, k.word, k.before)
     }
 
-    /** Labs › Keyboard › Learn new words: [typed], kept as typed after [before], joins the personal dictionary when no
+    /** Keyboard › Learn from my typing: [typed], kept as typed after [before], joins the personal dictionary when no
      * dictionary knows it. Only in a field Hex may learn from that reads words with a model of its own: never a
      * password, URL or incognito field, nor a stand-in's keys. */
     private fun learn(w: TypingWord, typed: String, before: String) {
         val add = learnWord ?: return
-        if (!LearnedWords.allowed(feedback.learnWords, secure, exactField, keyEventEditor, learnsTyping, w.standIn)) return
+        if (!LearnedWords.allowed(feedback.learn, secure, exactField, keyEventEditor, learnsTyping, w.standIn)) return
         val spelling = LearnedWords.candidate(typed, before, { w.decoder.model.code(it) != 0 }, w::knows,
             blocked = { w.decoder.model.neverSuggest.blocks(it, false, -1) }) ?: return
         add(spelling, w.decoder.model.language)
