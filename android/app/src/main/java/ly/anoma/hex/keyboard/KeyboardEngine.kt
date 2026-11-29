@@ -400,8 +400,9 @@ internal class KeyboardEngine(
     }
     /** The word a space or a pick just finished ([words] at [at]: what went in, then the other words delete can put
      * there), while the text before the cursor is still [anchor]. The first delete takes the space and stays on the
-     * word ([entered]); each next one puts the next word in its place. An autocorrection always gets its typed
-     * spelling next; Keyboard › Backspace steps through suggestions adds the strip's other words. */
+     * word ([entered]); each next one puts the next word in its place. An autocorrection gets only its typed
+     * spelling next, then delete deletes; Keyboard › Backspace steps through suggestions adds the strip's other words
+     * to a word space left as typed or a pick. */
     private class Steps(var anchor: String, val words: List<String>, var at: Int, var entered: Boolean = false)
     private var steps: Steps? = null
     /** The strip's words for the word in progress, for [steps]; empty while the setting is off. */
@@ -776,7 +777,7 @@ internal class KeyboardEngine(
                 teachEnd(b, swap); resetTyping(); afterSpace(now); if (feedback.marksTakeFixSpace) fixedAnchor = spaceAnchor; return
             }
             if (feedback.autocorrect && correctingField && old.isNotEmpty() && endsWith(prefix + old)) {
-                val options = listOf(old) + stepWords(w)
+                val options = listOf(old)
                 val fix = w.finish(' ', point, grid, ::smartWord)
                 if (fix != null && !blocked(lang, fix.original, fix.replacement) &&
                     replace(fix.original, fix.replacement + " ")) {
