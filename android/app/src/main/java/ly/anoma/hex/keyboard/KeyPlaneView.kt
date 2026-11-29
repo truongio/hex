@@ -999,6 +999,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
             slidTap = true; key.performClick(); slidTap = false
             return
         }
+        ime.typingLog.swipe(st.xs, st.ys, st.ts, st.count, grid, readings)
         ime.engine.endSwipe(readings)
     }
 

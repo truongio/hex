@@ -139,6 +139,18 @@
     <string name="settings_learned_words">What Hex learned</string>
     <string name="settings_learned_words_detail">%1$d new words, plus your phrases and tap pattern</string>
     <string name="settings_learned_words_clear">Clear all…</string>
+    <string name="typing_log">Typing log</string>
+    <string name="typing_log_detail">Keeps what you type, where your taps land and what autocorrect did, on this phone only, to tune the keyboard later. Skips password, number, email, address-bar and incognito fields and banking and password apps. Digits are stored as 0.</string>
+    <string name="typing_log_stored">Stored log</string>
+    <plurals name="typing_log_stored_detail">
+        <item quantity="one">%1$s over %2$d day</item>
+        <item quantity="other">%1$s over %2$d days</item>
+    </plurals>
+    <string name="typing_log_export">Export…</string>
+    <string name="typing_log_delete">Delete typing log…</string>
+    <string name="typing_log_delete_title">Delete the typing log?</string>
+    <string name="typing_log_delete_detail">Everything the log has kept on this phone goes. A log you already exported is not touched.</string>
+    <string name="typing_log_delete_confirm">Delete</string>
     <string name="settings_clear_title">Clear what Hex learned?</string>
     <string name="settings_clear_detail">Your learned words, phrases, tap pattern and kept corrections are deleted from this phone. This can\'t be undone.</string>
     <string name="settings_clear_confirm">Clear</string>

@@ -100,6 +100,7 @@ internal class KeyboardEngine(
     private val adaptiveTouch: () -> AdaptiveTouch? = { null },
     /** Labs › Keyboard › Learn new words: adds a spelling (and its model's language) to Android's personal dictionary. */
     private val learnWord: ((String, String) -> Unit)? = null,
+    private val log: TypingLog? = null,
 ) {
     private companion object {
         /** The fix and the decoder's readings wait for this pause in typing: working them out costs a
@@ -203,6 +204,8 @@ internal class KeyboardEngine(
         exactField = field.exact
         keyEventEditor = field.keyEvents
         learnsTyping = field.learns
+        log?.field(attribute.packageName, attribute.inputType, attribute.imeOptions, attribute.hintText?.toString(),
+            typingLanguage(), feedback.secondLanguage(layoutLanguage())?.layoutCode, feedback.autocorrect)
         urlField = FieldKind.of(attribute.inputType) == FieldKind.Url
         emailField = !secure && FieldKind.of(attribute.inputType) == FieldKind.Email
         resetTyping(); word = null; clearSpaces(); forgetSwipe()
@@ -586,6 +589,7 @@ internal class KeyboardEngine(
      * touch slid onto the key, so where it went down says nothing of where you aim. */
     fun letter(text: String, x: Double, y: Double, grid: KeyGrid, explicit: Boolean = false, aimed: Boolean = true) {
         if (!target.connected) return
+        log?.key(text, x, y, grid, explicit, aimed)
         edited(); kept.drop()
         val w = word
         val digit = text.single().isDigit()
@@ -638,6 +642,7 @@ internal class KeyboardEngine(
      * inside a word); and a word being typed with a letter after the cursor (Gmail's Smart Compose text)
      * goes in with its space before that text rather than a tap that does nothing. */
     fun pickSuggestion(text: String) {
+        log?.pick(text)
         if (emailField || ('@' in text && text.startsWith(emailTyped(), ignoreCase = true))) {
             edited()
             if (replace(emailTyped(), text)) { resetTyping(); clearSpaces(); surface?.suggestions(emptyList()); inputDone() }
@@ -737,6 +742,7 @@ internal class KeyboardEngine(
     /** The space bar, tapped at [point] in [grid]'s coordinates (null off the letters page). */
     fun space(point: KeyPoint? = null, grid: KeyGrid? = null) {
         if (!target.connected) return
+        log?.space(point, grid)
         edited()
         val now = clock()
         val b = before()
@@ -817,6 +823,7 @@ internal class KeyboardEngine(
         if (!target.connected) return
         edited()
         if (value == " ") { space(); return }
+        log?.typed(value)
         if (value == SmartQuotes.CLOSING_DOUBLE.toString() && closeQuote(SmartQuotes.CLOSING_DOUBLE)) return
         val b = before()
         val mark = value.length == 1 && TypingWord.endsWord(value[0])
@@ -860,6 +867,7 @@ internal class KeyboardEngine(
     }
     fun delete() {
         if (!target.connected) return
+        log?.delete("delete")
         kept.drop()
         // Hex's own Delete is the person removing text, so a field that then empties was cleared by them.
         tracker.keyboardRemoved()
@@ -943,9 +951,10 @@ internal class KeyboardEngine(
     }
     /** Text went in through the editor's own paste (the strip's Paste tool): the word in progress is not
      * what is before the cursor any more. */
-    fun pasted() { edited(); adaptive?.forget(); resetTyping(); clearSpaces(); showStrip(emptyList()) }
+    fun pasted() { log?.pasted(); edited(); adaptive?.forget(); resetTyping(); clearSpaces(); showStrip(emptyList()) }
 
     fun enter() {
+        log?.enter()
         edited(); adaptive?.forget()
         learnEmails()
         // A text replacement that ends the text goes in before the line break or the editor's action.
@@ -989,6 +998,7 @@ internal class KeyboardEngine(
         if (!feedback.deleteWords || secure || keyEventEditor || selStart < 0 || selStart != selEnd || !target.connected) return -1
         val before = target.before(2000) ?: return -1
         val length = DeleteSlide.wordLengths(before).firstOrNull() ?: return 0
+        log?.delete("deleteWord")
         tracker.keyboardRemoved()
         edited(); adaptive?.forget(); resetTyping(); clearSpaces(); showStrip(emptyList())
         return if (target.deleteBefore(length)) length else -1
@@ -996,6 +1006,7 @@ internal class KeyboardEngine(
     /** The delete slide lifted with words selected: they go. */
     fun deleteSelection() {
         if (!target.connected) return
+        log?.delete("deleteSelection")
         tracker.keyboardRemoved()
         edited(); adaptive?.forget()
         target.commit(""); resetTyping(); showStrip(emptyList())
@@ -1012,6 +1023,7 @@ internal class KeyboardEngine(
     /** The editor or the keyboard went away: forget the word, never carry it to the next field. */
     fun learningCleared() { learning?.clear() }
     fun leave() {
+        log?.leave()
         tracker.finish(); main.removeCallbacks(checkDictation)
         adaptive?.forget(); adaptive?.save()
         learnEmails(); edited(); resetTyping(); learning?.let { l -> background.execute { l.saveIfChanged() } }
@@ -1027,6 +1039,7 @@ internal class KeyboardEngine(
     fun insertDictation(text: String, language: String?, signature: Boolean = false, heard: String? = null,
                         learn: Boolean = false) {
         if (!target.connected) return
+        log?.dictation(language)
         val before = if (secure) null else target.before(maxOf(64, continuation.reach))
         // The lab's anchors; off, the single character spacing has always read.
         val after = target.after(if (learn) DictationTracker.anchorLength else 1)
@@ -1077,6 +1090,7 @@ internal class KeyboardEngine(
      * right after it does, and what was typed shows as the literal chip. */
     fun undoAutocorrection() {
         if (!canUndoAutocorrection) { surface?.toolsChanged(); return }
+        log?.undo()
         edited(); clearSpaces()
         val last = undo ?: return
         undo = null

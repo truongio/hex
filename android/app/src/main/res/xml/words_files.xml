@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Only the exported words file's folder is ever shared (Settings › Custom vocabulary › Words file › Share…). -->
+<!-- Only the exported words file's folder (Settings › Custom vocabulary › Words file › Share…) and the exported
+     typing log's (Settings › Keyboard › Typing log › Export…) are ever shared. -->
 <paths>
     <cache-path name="words" path="words-out/" />
+    <cache-path name="typing-log" path="typing-log-out/" />
 </paths>

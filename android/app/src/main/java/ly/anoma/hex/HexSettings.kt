@@ -464,6 +464,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                     Label(stringResource(R.string.settings_clear_confirm), weight = FontWeight.SemiBold) } },
                                 dismissButton = { androidx.compose.material3.TextButton({ confirmClear = false }) {
                                     Label(stringResource(R.string.settings_clear_cancel)) } })
+                            Rule(); TypingLogRows(typing, revision)
                             Rule(); Toggle(stringResource(R.string.settings_popups), stringResource(R.string.settings_popups_detail), popups) { typing.popups = it }
                             Rule(); Toggle(stringResource(R.string.settings_haptics), stringResource(R.string.settings_haptics_detail), haptics) { typing.haptics = it }
                         }

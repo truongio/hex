@@ -127,8 +127,13 @@ class HexKeyboard : InputMethodService() {
             words.execute { added.clear() }
         }
     }
+    internal val typingLog by lazy {
+        val store = TypingLogStore.get(this)
+        TypingLog({ feedback.typingLog }, store::append, store::flush,
+            build = "${ly.anoma.hex.BuildConfig.VERSION_NAME} (${ly.anoma.hex.BuildConfig.VERSION_CODE})")
+    }
     internal val engine by lazy {
-        KeyboardEngine(InputConnectionTarget(this), feedback, { layoutLanguage }, { typingLanguage },
+        KeyboardEngine(LoggedTarget(InputConnectionTarget(this), typingLog), feedback, { layoutLanguage }, { typingLanguage },
             { SpatialDecoder(TypingModel.asset(assets, it)) },
             readPersonal = { PersonalWords.read(contentResolver, it, bundledWords + feedback.learnedWords,
                 if (feedback.importedWords) ImportedWords.read(this) else emptyList()) },
@@ -138,7 +143,7 @@ class HexKeyboard : InputMethodService() {
             adaptiveTouch = { if (feedback.adaptiveTouch) AdaptiveTouchStore.get(this) else null },
             swipeUnavailable = ::swipeUnavailable,
             learnWord = ::learnWord,
-            emails = { bundledEmails }, learning = learning, brands = { bundledBrands })
+            emails = { bundledEmails }, learning = learning, brands = { bundledBrands }, log = typingLog)
     }
     private val bundledWords by lazy {
         try { assets.open("typing/personal.txt").bufferedReader().use { r -> r.readLines().map(String::trim).filter(String::isNotEmpty) } }

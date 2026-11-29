@@ -27,6 +27,9 @@ internal class TypingPreferences(context: Context) {
     var autoCapitalize: Boolean
         get() = prefs.getBoolean("autoCapitalize", true)
         set(value) { prefs.edit().putBoolean("autoCapitalize", value).apply() }
+    var typingLog: Boolean
+        get() = prefs.getBoolean("typingLog", true)
+        set(value) { prefs.edit().putBoolean("typingLog", value).apply() }
     var autocorrect: Boolean
         get() = prefs.getBoolean("autocorrect", true)
         set(value) { prefs.edit().putBoolean("autocorrect", value).apply() }
