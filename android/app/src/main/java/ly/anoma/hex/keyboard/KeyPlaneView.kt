@@ -895,7 +895,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         upCan = false; swipeX = Float.NaN; flickedUp = true
         clearCallout(); endSlide()
         tap(context, ime.feedback.haptics, Tap.Press)
-        ime.engine.send { why -> tap(context, ime.feedback.haptics, Tap.Word); if (!why.isNullOrEmpty()) ime.flickNotice(why) }
+        ime.engine.send { tap(context, ime.feedback.haptics, Tap.Word) }
         return true
     }
     override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
